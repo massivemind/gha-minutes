@@ -41,7 +41,7 @@ jobs:
             base="$BEFORE"
           fi
 
-          if [[ -n "$base" ]] && changed=$(git diff --name-only "$base" "$HEAD_SHA"); then
+          if [[ -n "$base" ]] && changed=$(git diff --no-renames --name-only "$base" "$HEAD_SHA"); then
             expensive=false
             unknown=false
             while IFS= read -r path; do
@@ -75,4 +75,3 @@ jobs:
       - name: Expensive suite
         if: ${{ needs.classify.outputs.expensive != 'false' }}
         run: ./run-expensive-suite
-

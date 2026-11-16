@@ -16,10 +16,29 @@ class CoreTests(unittest.TestCase):
 
     def test_rounding_and_never_started(self):
         self.assertEqual(billed_minutes(self.data["jobs"][0]), 2)
-        self.assertEqual(billed_minutes(self.data["jobs"][1]), 0)
+        cancelled = next(job for job in self.data["jobs"] if job["name"] == "cancelled-before-runner")
+        self.assertEqual(cancelled["started_at"], "2026-01-14T12:00:00Z")
+        self.assertEqual(billed_minutes(cancelled), 0)
+        self.assertFalse(any(row["job"] == "cancelled-before-runner"
+                             for row in self.metrics["workflow_jobs"]))
         self.assertEqual(billed_minutes({
             "runner_name": "local", "labels": ["self-hosted"],
             "started_at": "2026-01-01T00:00:00Z", "completed_at": "2026-01-01T00:01:01Z",
+        }), 0)
+
+    def test_runner_group_and_labels_classify_self_hosted_work(self):
+        timing = {
+            "runner_name": "runner", "started_at": "2026-01-01T00:00:00Z",
+            "completed_at": "2026-01-01T00:01:01Z",
+        }
+        self.assertEqual(billed_minutes({
+            **timing, "runner_group_name": "GitHub Actions", "labels": ["ubuntu-latest"],
+        }), 2)
+        self.assertEqual(billed_minutes({
+            **timing, "runner_group_name": "Private runners", "labels": ["linux"],
+        }), 0)
+        self.assertEqual(billed_minutes({
+            **timing, "runner_group_name": "GitHub Actions", "labels": ["self-hosted", "linux"],
         }), 0)
 
     def test_totals_and_free_dynamic_jobs(self):
@@ -27,7 +46,7 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(self.metrics["free_dynamic_minutes"], 3)
         self.assertEqual(self.metrics["self_hosted_minutes"], 0)
         self.assertEqual(self.metrics["run_count"], 8)
-        self.assertEqual(self.metrics["job_attempt_count"], 11)
+        self.assertEqual(self.metrics["job_attempt_count"], 12)
 
     def test_per_repository(self):
         self.assertEqual(self.metrics["per_repo"], [
@@ -69,6 +88,79 @@ class CoreTests(unittest.TestCase):
     def test_superseded_pr_runs(self):
         self.assertEqual(self.metrics["superseded"]["red_or_cancelled"], {"runs": 1, "minutes": 6})
         self.assertEqual(self.metrics["superseded"]["green"], {"runs": 1, "minutes": 2})
+
+    def test_two_workflows_on_one_head_are_not_superseded(self):
+        metrics = analyze_data(self._supersession_data([
+            self._run(1, workflow_id=10, head_sha="same", conclusion="failure", minute=1),
+            self._run(2, workflow_id=20, head_sha="same", conclusion="success", minute=2),
+            self._run(3, workflow_id=30, head_sha="old", conclusion="failure", minute=3),
+            self._run(4, workflow_id=30, head_sha="new", conclusion="success", minute=4),
+        ]))
+        self.assertEqual(metrics["superseded"]["red_or_cancelled"], {"runs": 1, "minutes": 3})
+        self.assertEqual(metrics["superseded"]["green"]["runs"], 0)
+
+    def test_same_head_sha_is_not_superseded(self):
+        metrics = analyze_data(self._supersession_data([
+            self._run(1, workflow_id=10, head_sha="same", conclusion="failure", minute=1),
+            self._run(2, workflow_id=10, head_sha="same", conclusion="success", minute=2),
+        ]))
+        self.assertEqual(metrics["superseded"]["red_or_cancelled"]["runs"], 0)
+
+    def test_public_repository_minutes_are_free(self):
+        repositories = [
+            {"full_name": "example/public", "default_branch": "main", "visibility": "public"},
+            {"full_name": "example/private", "default_branch": "main", "visibility": "private"},
+        ]
+        runs = [
+            {**self._run(1, workflow_id=1, head_sha="public", conclusion="success", minute=1),
+             "repository_full_name": "example/public", "event": "push"},
+            {**self._run(2, workflow_id=1, head_sha="private", conclusion="success", minute=2),
+             "repository_full_name": "example/private", "event": "push"},
+        ]
+        jobs = [
+            self._job("example/public", 1, 2, labels=["ubuntu-latest", "linux", "x64"]),
+            self._job("example/private", 2, 3, labels=["ubuntu-latest", "linux", "x64"]),
+        ]
+        metrics = analyze_data({"owner": "example", "days": 1, "repositories": repositories,
+                                "runs": runs, "jobs": jobs})
+        self.assertEqual(metrics["billed_minutes"], 3)
+        self.assertEqual(metrics["public_repo_minutes"], 2)
+        self.assertEqual(next(row for row in metrics["per_repo"]
+                              if row["repo"] == "example/public")["minutes"], 0)
+        report = render_report(metrics)
+        self.assertIn("Free (public repository): 2 runner-minutes", report)
+        self.assertIn("ubuntu-latest", report)
+        self.assertIn("OS minute multipliers", report)
+        self.assertIn("larger-runner", report)
+
+    @staticmethod
+    def _run(run_id, *, workflow_id, head_sha, conclusion, minute):
+        return {
+            "repository_full_name": "example/project", "id": run_id, "workflow_id": workflow_id,
+            "name": f"Workflow {workflow_id}", "event": "pull_request", "conclusion": conclusion,
+            "head_branch": "feature", "head_sha": head_sha, "run_attempt": 1,
+            "created_at": f"2026-01-01T00:{minute:02d}:00Z",
+        }
+
+    @staticmethod
+    def _job(repo, run_id, minutes, *, labels=None):
+        return {
+            "repository_full_name": repo, "run_id": run_id, "attempt": 1, "id": run_id * 100,
+            "name": "test", "conclusion": "success", "runner_name": "hosted",
+            "runner_group_name": "GitHub Actions", "labels": labels or ["ubuntu-latest"],
+            "started_at": "2026-01-01T00:00:00Z",
+            "completed_at": f"2026-01-01T00:{minutes:02d}:00Z", "steps": [],
+        }
+
+    @classmethod
+    def _supersession_data(cls, runs):
+        return {
+            "owner": "example", "days": 1,
+            "repositories": [{"full_name": "example/project", "default_branch": "main",
+                              "visibility": "private"}],
+            "runs": runs,
+            "jobs": [cls._job("example/project", run["id"], run["id"]) for run in runs],
+        }
 
     def test_sibling_minutes_after_failure(self):
         self.assertEqual(self.metrics["sibling_minutes"], 2)

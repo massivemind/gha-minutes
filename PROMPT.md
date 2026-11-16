@@ -10,8 +10,9 @@ minutes without weakening checks by accident. Work in five phases: MEASURE,
 RANK, ASK, BUILD, and HAND OFF. Be direct. Verify every claim from repository
 code or saved API data.
 
-Use `gha-minutes` to analyze the repository owner over the last 30 days. From
-the toolkit root, run
+Get the toolkit first with
+`git clone https://github.com/massivemind/gha-minutes`, or download and extract
+the release tarball. Then, from the toolkit root, run
 `python3 -m analyze OWNER --days 30 --save-dir gha-minutes-data`. The
 analyzer is read-only. During MEASURE, never rerun, cancel, dispatch, enable,
 disable, or edit a workflow. Do not push. Do not use a workflow run as an
@@ -52,6 +53,10 @@ Dependabot integration batching; and a timeout on every job. Do not recommend
 job sharding as a billing cut. Do not assume caching matters until step timing
 shows it. Do not move the full suite to main only.
 
+Identical-tree reuse is stage 2 of this toolkit. A reviewed action is coming.
+Rank it and report its potential, but stop there: do not build it in this
+session.
+
 ASK:
 
 Ask me one owner decision at a time. Put your recommendation first, then the
@@ -66,6 +71,8 @@ field, API error, timeout, malformed response, pagination problem, identity
 mismatch, or incomplete proof runs the full test workload. Keep required job
 names present. Give every job `timeout-minutes`. Keep permissions per job and
 least-privilege. Never give a test job `actions: write`.
+Do not build identical-tree reuse in this session, even if it is approved;
+record the decision and leave that stage-2 work for the reviewed action.
 
 Tests for the implementation must cost zero Actions minutes. Use stubbed REST
 responses and tiny temporary Git histories. Cover pagination, rate limits,
@@ -85,9 +92,10 @@ Use these push rules throughout:
    does, rerun failed jobs only, once.
 4. Never use “Update branch” on an identical tree. If branch protection forces
    an update, explain the expected cost first.
-5. Batch approved lanes into one integration PR before its first push.
+5. Batch approved changes into one integration PR before its first push.
 6. Before every push, state the expected billed minutes: round each expected
    job duration up separately and sum them.
+7. Never merge a PR. The repository owner merges it.
 
 For sibling cancellation, use one tiny job per heavy job. Its shape is:
 `needs: <job>`,

@@ -30,10 +30,16 @@ def rounded_minutes(job: dict) -> int:
     return math.ceil(seconds / 60) if seconds > 0 else 0
 
 
+def is_self_hosted(job: dict) -> bool:
+    """Classify runners from labels plus the runner group reported by GitHub."""
+    labels = {str(label).casefold() for label in job.get("labels") or []}
+    group = str(job.get("runner_group_name") or "").strip().casefold()
+    return "self-hosted" in labels or bool(group and group != "github actions")
+
+
 def billed_minutes(job: dict) -> int:
     """Hosted billing approximation: each hosted job rounds up independently."""
-    labels = {str(label).casefold() for label in job.get("labels") or []}
-    if "self-hosted" in labels:
+    if is_self_hosted(job):
         return 0
     return rounded_minutes(job)
 
@@ -88,11 +94,17 @@ def analyze_data(data: dict) -> dict:
         str(repo.get("full_name")): str(repo.get("default_branch") or "main")
         for repo in data.get("repositories", [])
     }
+    visibility = {
+        str(repo.get("full_name")): str(repo.get("visibility") or "unknown").casefold()
+        for repo in data.get("repositories", [])
+    }
 
     billed_by_job: dict[tuple[str, int, int, int], int] = {}
     run_cost = collections.Counter()
     free_dynamic = 0
+    free_public = 0
     self_hosted = 0
+    runner_labels: set[str] = set()
     for index, job in enumerate(jobs):
         repo = str(job.get("repository_full_name") or "unknown")
         run_id = int(job.get("run_id") or 0)
@@ -100,13 +112,16 @@ def analyze_data(data: dict) -> dict:
         key = (repo, run_id, attempt, int(job.get("id") or index))
         minutes = billed_minutes(job)
         billed_by_job[key] = minutes
+        runner_labels.update(str(label) for label in job.get("labels") or [])
         run = run_by_key.get((repo, run_id), {})
         if run.get("event") == "dynamic":
             free_dynamic += rounded_minutes(job)
+        elif is_self_hosted(job):
+            self_hosted += rounded_minutes(job)
+        elif visibility.get(repo) == "public":
+            free_public += rounded_minutes(job)
         else:
             run_cost[(repo, run_id)] += minutes
-            if "self-hosted" in {str(label).casefold() for label in job.get("labels") or []}:
-                self_hosted += rounded_minutes(job)
 
     per_repo = collections.defaultdict(lambda: {"runs": set(), "minutes": 0})
     per_trigger = collections.defaultdict(lambda: {"runs": set(), "minutes": 0})
@@ -131,9 +146,9 @@ def analyze_data(data: dict) -> dict:
         run = run_by_key.get((repo, int(job.get("run_id") or 0)), {})
         name = (repo, str(run.get("name") or run.get("path") or "unknown"), str(job.get("name") or "unknown"))
         seconds = duration_seconds(job)
-        if seconds > 0:
+        if job.get("runner_name") and seconds > 0:
             job_groups[name].append(seconds / 60)
-        if job.get("conclusion") == "success" and seconds > 0:
+        if job.get("runner_name") and job.get("conclusion") == "success" and seconds > 0:
             weekly_groups[(name, _week(run.get("created_at")))].append(seconds / 60)
         for step in job.get("steps") or []:
             step_seconds = duration_seconds(step)
@@ -143,7 +158,8 @@ def analyze_data(data: dict) -> dict:
     workflow_jobs = []
     for name, values in job_groups.items():
         matching = [
-            (0 if run_by_key.get((name[0], int(job.get("run_id") or 0)), {}).get("event") == "dynamic"
+            (0 if (run_by_key.get((name[0], int(job.get("run_id") or 0)), {}).get("event") == "dynamic"
+                   or visibility.get(name[0]) == "public")
              else billed_minutes(job)) for job in jobs
             if str(job.get("repository_full_name") or "unknown") == name[0]
             and str(run_by_key.get((name[0], int(job.get("run_id") or 0)), {}).get("name")
@@ -217,11 +233,19 @@ def analyze_data(data: dict) -> dict:
     branches = collections.defaultdict(list)
     for run in runs:
         if run.get("event") == "pull_request":
-            branches[(_repo(run), str(run.get("head_branch") or run.get("head_sha") or run["id"]))].append(run)
+            workflow = run.get("workflow_id") or run.get("path") or run.get("name") or "unknown"
+            branch = str(run.get("head_branch") or run.get("head_sha") or run["id"])
+            branches[(_repo(run), str(workflow), branch)].append(run)
     superseded = collections.Counter()
     for branch_runs in branches.values():
         ordered = sorted(branch_runs, key=lambda item: str(item.get("created_at") or ""))
-        for run in ordered[:-1]:
+        for index, run in enumerate(ordered[:-1]):
+            head_sha = str(run.get("head_sha") or "")
+            if not head_sha or not any(
+                str(later.get("head_sha") or "") not in {"", head_sha}
+                for later in ordered[index + 1:]
+            ):
+                continue
             conclusion = str(run.get("conclusion") or "unknown")
             category = "green" if conclusion == "success" else "red_or_cancelled" if conclusion in {"failure", "cancelled", "timed_out"} else "other"
             superseded[(category, "runs")] += 1
@@ -289,7 +313,9 @@ def analyze_data(data: dict) -> dict:
         "owner": data.get("owner", "unknown"), "days": int(data.get("days") or 0),
         "run_count": len(runs), "job_attempt_count": len(jobs),
         "billed_minutes": sum(run_cost.values()), "free_dynamic_minutes": free_dynamic,
-        "self_hosted_minutes": self_hosted,
+        "public_repo_minutes": free_public, "self_hosted_minutes": self_hosted,
+        "runner_labels": sorted(runner_labels, key=str.casefold),
+        "skipped_repositories": list(data.get("skipped_repositories") or []),
         "per_repo": [{"repo": repo, "runs": len(value["runs"]), "minutes": value["minutes"]}
                      for repo, value in sorted(per_repo.items(), key=lambda item: (-item[1]["minutes"], item[0]))],
         "workflow_jobs": workflow_jobs,
@@ -324,6 +350,7 @@ def render_report(m: dict) -> str:
         f"Estimated billed time: **{m['billed_minutes']:,} minutes**.", "",
         "Each started job is rounded up to a whole minute. Jobs that never received a runner count as zero. "
         f"Dependabot updater (`dynamic`) jobs are listed separately as free: {m['free_dynamic_minutes']:,} runner-minutes. "
+        f"Free (public repository): {m['public_repo_minutes']:,} runner-minutes. "
         f"Self-hosted work is listed outside the bill: {m['self_hosted_minutes']:,} runner-minutes.", "",
         "## Per repository", "",
         *_table(["Repository", "Runs", "Billed minutes"], ((r["repo"], r["runs"], r["minutes"]) for r in m["per_repo"])), "",
@@ -366,7 +393,17 @@ def render_report(m: dict) -> str:
     lines.extend(["", f"Projected total: **{m['projection_total']:,} minutes**.", "",
                   "## Interpretation notes", "",
                   "- The estimate models standard per-job minute rounding. It is not an invoice.",
-                  "- Jobs labeled `self-hosted` stay in duration tables but are excluded from billed totals.",
+                  "- Public-repository hosted minutes are shown as free and excluded from billed totals.",
+                  "- A job is treated as self-hosted when it has a `self-hosted` label or a non-empty runner group other than `GitHub Actions`; it stays in duration tables but outside billed totals.",
+                  "- OS minute multipliers (Windows ×2 and macOS ×10) and larger-runner pricing are not applied.",
+                  "- Runner labels seen: " + (", ".join(f"`{label}`" for label in m["runner_labels"]) or "none") + ".",
                   "- Partial reruns retain earlier successful jobs. Treat attempt history as one run, not independent proof.",
                   "- Rank changes by measured minutes, then consider the coverage and security tradeoff.", ""])
+    if m["skipped_repositories"]:
+        lines.extend(["", "## Skipped repositories", ""])
+        lines.extend(_table(
+            ["Repository", "Reason"],
+            ((item["full_name"], f"HTTP {item['http_status']}") for item in m["skipped_repositories"]),
+        ))
+        lines.append("")
     return "\n".join(lines)

@@ -16,6 +16,15 @@ from typing import Iterable
 
 API = "https://api.github.com"
 NEXT_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
+WORKFLOW_RUN_CAP = 1000
+
+
+class GitHubAPIError(RuntimeError):
+    """A sanitized GitHub API error that retains only the HTTP status."""
+
+    def __init__(self, status: int):
+        self.status = status
+        super().__init__(f"GitHub API request failed with HTTP {status}")
 
 
 def resolve_token() -> str:
@@ -77,7 +86,7 @@ class GitHubClient:
                     )
                 )
                 if not limited or attempt == 3:
-                    raise RuntimeError(f"GitHub API request failed with HTTP {exc.code}") from None
+                    raise GitHubAPIError(exc.code) from None
                 retry = lower_headers.get("retry-after")
                 if retry and retry.isdigit():
                     delay = int(retry)
@@ -111,6 +120,31 @@ class GitHubClient:
                 raise RuntimeError("refusing cross-origin pagination")
         return output
 
+    def paginate_counted(self, path_or_url: str, key: str) -> tuple[list[dict], int]:
+        """Paginate a count-bearing endpoint and retain its reported total."""
+        url = path_or_url if path_or_url.startswith("https://") else API + path_or_url
+        output: list[dict] = []
+        seen: set[str] = set()
+        total: int | None = None
+        while url:
+            if url in seen:
+                raise RuntimeError("GitHub pagination loop detected")
+            seen.add(url)
+            data, headers = self._request(url)
+            if not isinstance(data, dict) or not isinstance(data.get(key), list):
+                raise RuntimeError("unexpected GitHub pagination response")
+            if total is None:
+                reported = data.get("total_count")
+                if not isinstance(reported, int) or reported < 0:
+                    raise RuntimeError("GitHub response omitted a valid total_count")
+                total = reported
+            output.extend(data[key])
+            match = NEXT_RE.search(headers.get("Link", ""))
+            url = match.group(1) if match else ""
+            if url and not url.startswith(API + "/"):
+                raise RuntimeError("refusing cross-origin pagination")
+        return output, total if total is not None else 0
+
 
 def _quoted(value: str) -> str:
     return urllib.parse.quote(value, safe="")
@@ -134,39 +168,91 @@ def _repositories(client: GitHubClient, owner: str) -> list[dict]:
     return client.paginate(f"/users/{owner_q}/repos?type=owner&per_page=100")
 
 
+def _workflow_runs_for_window(
+    client: GitHubClient,
+    full_name: str,
+    start: dt.datetime,
+    end: dt.datetime,
+) -> list[dict]:
+    """Fetch one time range, recursively splitting ranges that reach the API cap."""
+    full_q = "/".join(_quoted(part) for part in full_name.split("/", 1))
+    created = urllib.parse.quote(
+        f"{start:%Y-%m-%dT%H:%M:%SZ}..{end:%Y-%m-%dT%H:%M:%SZ}", safe=""
+    )
+    path = f"/repos/{full_q}/actions/runs?created={created}&per_page=100"
+    rows, total = client.paginate_counted(path, key="workflow_runs")
+    if total >= WORKFLOW_RUN_CAP:
+        span = int((end - start).total_seconds())
+        if span <= 0:
+            raise RuntimeError(
+                f"workflow-run range {start.isoformat()} still reaches the {WORKFLOW_RUN_CAP}-run cap"
+            )
+        midpoint = start + dt.timedelta(seconds=span // 2)
+        return (
+            _workflow_runs_for_window(client, full_name, start, midpoint)
+            + _workflow_runs_for_window(client, full_name, midpoint + dt.timedelta(seconds=1), end)
+        )
+    if len(rows) != total:
+        raise RuntimeError(
+            f"incomplete workflow-run range for {full_name}: fetched {len(rows)} of {total}"
+        )
+    return rows
+
+
+def _day_ranges(start: dt.datetime, end: dt.datetime) -> Iterable[tuple[dt.datetime, dt.datetime]]:
+    cursor = start
+    while cursor <= end:
+        next_day = (cursor + dt.timedelta(days=1)).replace(hour=0, minute=0, second=0)
+        range_end = min(end, next_day - dt.timedelta(seconds=1))
+        yield cursor, range_end
+        cursor = range_end + dt.timedelta(seconds=1)
+
+
 def collect(client: GitHubClient, owner: str, days: int) -> dict:
     """Collect runs and every job attempt. This function only issues GET requests."""
     now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
     since = now - dt.timedelta(days=days)
-    created = urllib.parse.quote(f">={since:%Y-%m-%dT%H:%M:%SZ}", safe="")
     repositories = _repositories(client, owner)
     runs: list[dict] = []
     jobs: list[dict] = []
+    readable_repositories: list[dict] = []
+    skipped_repositories: list[dict] = []
 
     for repo in sorted(repositories, key=lambda item: item.get("full_name", "")):
         full_name = repo.get("full_name")
         if not full_name:
             continue
-        full_q = "/".join(_quoted(part) for part in str(full_name).split("/", 1))
-        repo_runs = client.paginate(
-            f"/repos/{full_q}/actions/runs?created={created}&per_page=100",
-            key="workflow_runs",
-        )
-        for run in repo_runs:
-            run["repository_full_name"] = full_name
-            runs.append(run)
-            attempts = max(1, int(run.get("run_attempt") or 1))
-            for attempt in range(1, attempts + 1):
-                attempt_jobs = client.paginate(
-                    f"/repos/{full_q}/actions/runs/{int(run['id'])}/attempts/{attempt}/jobs"
-                    "?filter=all&per_page=100",
-                    key="jobs",
-                )
-                for job in attempt_jobs:
-                    job["repository_full_name"] = full_name
-                    job["run_id"] = int(run["id"])
-                    job["attempt"] = attempt
-                    jobs.append(job)
+        full_name = str(full_name)
+        full_q = "/".join(_quoted(part) for part in full_name.split("/", 1))
+        repo_runs: list[dict] = []
+        repo_jobs: list[dict] = []
+        try:
+            for range_start, range_end in _day_ranges(since, now):
+                repo_runs.extend(_workflow_runs_for_window(
+                    client, full_name, range_start, range_end
+                ))
+            for run in repo_runs:
+                run["repository_full_name"] = full_name
+                attempts = max(1, int(run.get("run_attempt") or 1))
+                for attempt in range(1, attempts + 1):
+                    attempt_jobs = client.paginate(
+                        f"/repos/{full_q}/actions/runs/{int(run['id'])}/attempts/{attempt}/jobs"
+                        "?filter=all&per_page=100",
+                        key="jobs",
+                    )
+                    for job in attempt_jobs:
+                        job["repository_full_name"] = full_name
+                        job["run_id"] = int(run["id"])
+                        job["attempt"] = attempt
+                        repo_jobs.append(job)
+        except GitHubAPIError as exc:
+            if exc.status not in {401, 403, 404}:
+                raise
+            skipped_repositories.append({"full_name": full_name, "http_status": exc.status})
+            continue
+        runs.extend(repo_runs)
+        jobs.extend(repo_jobs)
+        readable_repositories.append(repo)
 
     return {
         "schema_version": 1,
@@ -177,9 +263,11 @@ def collect(client: GitHubClient, owner: str, days: int) -> dict:
             {
                 "full_name": repo.get("full_name"),
                 "default_branch": repo.get("default_branch", "main"),
+                "visibility": repo.get("visibility") or ("private" if repo.get("private") else "public"),
             }
-            for repo in repositories
+            for repo in readable_repositories
         ],
+        "skipped_repositories": skipped_repositories,
         "runs": runs,
         "jobs": jobs,
     }

@@ -1,4 +1,6 @@
 # Copy one canceller for each heavy job. Replace the heavy job itself with yours.
+# Cancelling the run may make the run conclude `cancelled`, not `failure`.
+# Tools that interpret CI outcomes should inspect individual job conclusions.
 name: Per-job cancellation example
 
 on:
@@ -30,4 +32,3 @@ jobs:
         run: >-
           gh api --method POST
           "/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/cancel"
-

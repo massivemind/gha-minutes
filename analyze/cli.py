@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 
 from .core import analyze_data, render_report
@@ -55,6 +56,11 @@ def main(argv: list[str] | None = None) -> int:
         token = resolve_token()
         client = GitHubClient(token)
         data = collect(client, args.owner, args.days)
+        for skipped in data.get("skipped_repositories") or []:
+            print(
+                f"Skipped {skipped['full_name']} (HTTP {skipped['http_status']}).",
+                file=sys.stderr,
+            )
         if args.save_dir:
             _save(args.save_dir, data)
 
@@ -63,4 +69,3 @@ def main(argv: list[str] | None = None) -> int:
     args.output.write_text(report, encoding="utf-8")
     print(f"Wrote {args.output}")
     return 0
-

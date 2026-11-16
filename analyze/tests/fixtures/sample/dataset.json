@@ -4,12 +4,13 @@
   "days": 14,
   "collected_at": "2026-01-14T12:00:00Z",
   "repositories": [
-    {"full_name": "example/project", "default_branch": "main"}
+    {"full_name": "example/project", "default_branch": "main", "visibility": "private"}
   ],
   "runs": [
     {
       "repository_full_name": "example/project",
       "id": 1,
+      "workflow_id": 100,
       "name": "CI",
       "event": "pull_request",
       "conclusion": "success",
@@ -24,6 +25,7 @@
     {
       "repository_full_name": "example/project",
       "id": 2,
+      "workflow_id": 100,
       "name": "CI",
       "event": "push",
       "conclusion": "success",
@@ -37,6 +39,7 @@
     {
       "repository_full_name": "example/project",
       "id": 3,
+      "workflow_id": 100,
       "name": "CI",
       "event": "pull_request",
       "conclusion": "failure",
@@ -50,6 +53,7 @@
     {
       "repository_full_name": "example/project",
       "id": 4,
+      "workflow_id": 100,
       "name": "CI",
       "event": "pull_request",
       "conclusion": "success",
@@ -63,6 +67,7 @@
     {
       "repository_full_name": "example/project",
       "id": 5,
+      "workflow_id": 100,
       "name": "CI",
       "event": "pull_request",
       "conclusion": "success",
@@ -76,6 +81,7 @@
     {
       "repository_full_name": "example/project",
       "id": 6,
+      "workflow_id": 100,
       "name": "CI",
       "event": "pull_request",
       "conclusion": "success",
@@ -89,6 +95,7 @@
     {
       "repository_full_name": "example/project",
       "id": 7,
+      "workflow_id": 200,
       "name": "Dependabot Updates",
       "event": "dynamic",
       "conclusion": "success",
@@ -102,6 +109,7 @@
     {
       "repository_full_name": "example/project",
       "id": 8,
+      "workflow_id": 100,
       "name": "CI",
       "event": "pull_request",
       "conclusion": "success",
@@ -177,7 +185,12 @@
       "name": "test", "conclusion": "success", "runner_name": "hosted",
       "started_at": "2026-01-14T11:00:00Z", "completed_at": "2026-01-14T11:01:01Z",
       "steps": [{"name": "suite", "conclusion": "success", "started_at": "2026-01-14T11:00:10Z", "completed_at": "2026-01-14T11:01:00Z"}]
+    },
+    {
+      "repository_full_name": "example/project", "run_id": 8, "attempt": 2, "id": 803,
+      "name": "cancelled-before-runner", "conclusion": "cancelled", "runner_name": null,
+      "started_at": "2026-01-14T12:00:00Z", "completed_at": "2026-01-14T12:02:00Z",
+      "steps": []
     }
   ]
 }
-

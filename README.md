@@ -36,20 +36,26 @@ python3 -m analyze --from-dir gha-minutes-data --output report-again.md
 
 The report estimates standard hosted-runner billing by rounding each started
 hosted job up to a whole minute. A job that never received a runner counts as
-zero. Jobs labeled `self-hosted` stay in timing tables but are excluded from
-the billed total.
+zero. A job is treated as self-hosted when it has a `self-hosted` label or a
+non-empty runner group other than `GitHub Actions`; it stays in timing tables
+but is excluded from the billed total. Public-repository hosted minutes are
+reported separately as free and are never included in that total.
 Dependabot updater jobs with event `dynamic` are shown as free. CI that runs on
 a Dependabot pull request is still normal workflow work.
+
+The estimate does not apply OS minute multipliers (Windows ×2 and macOS ×10) or
+larger-runner pricing. The report lists every runner label seen so you can apply
+those adjustments.
 
 ## Anonymous case study
 
 We examined 5 private repositories in one 30-day window in late 2026.
 
-- 547 workflow runs used about 10,800 billed minutes.
+- 480 workflow runs used about 10,700 billed minutes.
 - Run counts stayed flat while a green run became 3–13× longer in four weeks.
-- 35% of the minutes were push-to-main runs that re-tested a tree whose pull
+- 35 % of the minutes were push-to-main runs that re-tested a tree whose pull
   request run had already passed.
-- 54% of one busy 48-hour window bought no new information.
+- 54 % of one busy 48-hour window bought no new information.
 - Most red runs failed at a check the local gate could have run.
 
 The useful lesson was not one magic cache. Measure repeated work, growth, and
@@ -123,7 +129,10 @@ work.
 ## Analyzer details
 
 The analyzer uses only the Python standard library. It follows REST pagination,
-backs off on rate limits, and fetches every job attempt. Saved data lives in one
+splits workflow-run queries into day ranges (and smaller ranges when necessary),
+checks each range against `total_count`, backs off on rate limits, and fetches
+every job attempt. A repository that returns HTTP 401, 403, or 404 is skipped,
+named on one error line, and listed in the report. Saved data lives in one
 `dataset.json` file so tests and reviews can stay offline.
 
 GitHub's workflow-run response does not safely expose the historical

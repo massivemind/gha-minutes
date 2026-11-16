@@ -1,8 +1,10 @@
 import io
+import datetime as dt
 import unittest
 import urllib.error
 from unittest import mock
 
+from analyze import github
 from analyze.github import API, GitHubClient
 
 
@@ -42,6 +44,58 @@ class GitHubClientTests(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", side_effect=[limited, response]):
             self.assertEqual(client.get("/item"), {"ok": True})
         self.assertEqual(delays, [2])
+
+    def test_busy_day_is_split_below_workflow_run_cap(self):
+        class BusyClient:
+            def __init__(self):
+                self.calls = []
+
+            def paginate_counted(self, path, key):
+                self.calls.append(path)
+                if len(self.calls) == 1:
+                    return ([{"id": number} for number in range(100)], 1500)
+                return ([{"id": len(self.calls)}], 1)
+
+        client = BusyClient()
+        rows = github._workflow_runs_for_window(
+            client, "example/project",
+            dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc),
+            dt.datetime(2026, 1, 1, 23, 59, 59, tzinfo=dt.timezone.utc),
+        )
+        self.assertEqual(len(rows), 2)
+        self.assertGreater(len(client.calls), 1)
+        self.assertTrue(all("created=" in call for call in client.calls))
+
+    def test_incomplete_terminal_range_fails_loudly(self):
+        client = mock.Mock()
+        client.paginate_counted.return_value = ([{"id": 1}], 2)
+        with self.assertRaisesRegex(RuntimeError, "fetched 1 of 2"):
+            github._workflow_runs_for_window(
+                client, "example/project",
+                dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc),
+                dt.datetime(2026, 1, 1, 0, 0, 1, tzinfo=dt.timezone.utc),
+            )
+
+    @mock.patch("analyze.github._repositories")
+    def test_unreadable_repository_is_skipped_and_visibility_is_saved(self, repositories):
+        repositories.return_value = [
+            {"full_name": "example/blocked", "default_branch": "main", "visibility": "private"},
+            {"full_name": "example/open", "default_branch": "trunk", "visibility": "public"},
+        ]
+
+        class CollectionClient:
+            def paginate_counted(self, path, key):
+                if "example/blocked" in path:
+                    raise github.GitHubAPIError(403)
+                return ([], 0)
+
+        data = github.collect(CollectionClient(), "example", 1)
+        self.assertEqual(data["skipped_repositories"], [
+            {"full_name": "example/blocked", "http_status": 403}
+        ])
+        self.assertEqual(data["repositories"], [
+            {"full_name": "example/open", "default_branch": "trunk", "visibility": "public"}
+        ])
 
 
 if __name__ == "__main__":
