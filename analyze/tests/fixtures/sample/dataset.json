@@ -1,0 +1,183 @@
+{
+  "schema_version": 1,
+  "owner": "example",
+  "days": 14,
+  "collected_at": "2026-01-14T12:00:00Z",
+  "repositories": [
+    {"full_name": "example/project", "default_branch": "main"}
+  ],
+  "runs": [
+    {
+      "repository_full_name": "example/project",
+      "id": 1,
+      "name": "CI",
+      "event": "pull_request",
+      "conclusion": "success",
+      "head_branch": "feature-one",
+      "head_sha": "head-one",
+      "run_attempt": 1,
+      "created_at": "2026-01-01T10:00:00Z",
+      "tested_tree": "tree-one",
+      "head_commit": {"tree_id": "head-tree-one"},
+      "actor": {"login": "developer"}
+    },
+    {
+      "repository_full_name": "example/project",
+      "id": 2,
+      "name": "CI",
+      "event": "push",
+      "conclusion": "success",
+      "head_branch": "main",
+      "head_sha": "merge-one",
+      "run_attempt": 1,
+      "created_at": "2026-01-02T10:00:00Z",
+      "head_commit": {"tree_id": "tree-one"},
+      "actor": {"login": "developer"}
+    },
+    {
+      "repository_full_name": "example/project",
+      "id": 3,
+      "name": "CI",
+      "event": "pull_request",
+      "conclusion": "failure",
+      "head_branch": "feature-two",
+      "head_sha": "head-two-a",
+      "run_attempt": 1,
+      "created_at": "2026-01-08T10:00:00Z",
+      "head_commit": {"tree_id": "head-tree-two-a"},
+      "actor": {"login": "developer"}
+    },
+    {
+      "repository_full_name": "example/project",
+      "id": 4,
+      "name": "CI",
+      "event": "pull_request",
+      "conclusion": "success",
+      "head_branch": "feature-two",
+      "head_sha": "head-two-b",
+      "run_attempt": 1,
+      "created_at": "2026-01-09T10:00:00Z",
+      "head_commit": {"tree_id": "head-tree-two-b"},
+      "actor": {"login": "developer"}
+    },
+    {
+      "repository_full_name": "example/project",
+      "id": 5,
+      "name": "CI",
+      "event": "pull_request",
+      "conclusion": "success",
+      "head_branch": "feature-three",
+      "head_sha": "head-three-a",
+      "run_attempt": 1,
+      "created_at": "2026-01-03T10:00:00Z",
+      "head_commit": {"tree_id": "head-tree-three-a"},
+      "actor": {"login": "developer"}
+    },
+    {
+      "repository_full_name": "example/project",
+      "id": 6,
+      "name": "CI",
+      "event": "pull_request",
+      "conclusion": "success",
+      "head_branch": "feature-three",
+      "head_sha": "head-three-b",
+      "run_attempt": 1,
+      "created_at": "2026-01-12T10:00:00Z",
+      "head_commit": {"tree_id": "head-tree-three-b"},
+      "actor": {"login": "developer"}
+    },
+    {
+      "repository_full_name": "example/project",
+      "id": 7,
+      "name": "Dependabot Updates",
+      "event": "dynamic",
+      "conclusion": "success",
+      "head_branch": null,
+      "head_sha": "dynamic",
+      "run_attempt": 1,
+      "created_at": "2026-01-13T10:00:00Z",
+      "head_commit": {"tree_id": "dynamic"},
+      "actor": {"login": "dependabot[bot]"}
+    },
+    {
+      "repository_full_name": "example/project",
+      "id": 8,
+      "name": "CI",
+      "event": "pull_request",
+      "conclusion": "success",
+      "head_branch": "feature-four",
+      "head_sha": "head-four",
+      "run_attempt": 2,
+      "created_at": "2026-01-14T10:00:00Z",
+      "head_commit": {"tree_id": "head-tree-four"},
+      "actor": {"login": "developer"}
+    }
+  ],
+  "jobs": [
+    {
+      "repository_full_name": "example/project", "run_id": 1, "attempt": 1, "id": 101,
+      "name": "test", "conclusion": "success", "runner_name": "hosted",
+      "started_at": "2026-01-01T10:00:00Z", "completed_at": "2026-01-01T10:01:01Z",
+      "steps": [{"name": "suite", "conclusion": "success", "started_at": "2026-01-01T10:00:10Z", "completed_at": "2026-01-01T10:00:50Z"}]
+    },
+    {
+      "repository_full_name": "example/project", "run_id": 1, "attempt": 1, "id": 102,
+      "name": "never-started", "conclusion": "skipped", "runner_name": null,
+      "started_at": null, "completed_at": null, "steps": []
+    },
+    {
+      "repository_full_name": "example/project", "run_id": 2, "attempt": 1, "id": 201,
+      "name": "test", "conclusion": "success", "runner_name": "hosted",
+      "started_at": "2026-01-02T10:00:00Z", "completed_at": "2026-01-02T10:02:01Z",
+      "steps": [{"name": "suite", "conclusion": "success", "started_at": "2026-01-02T10:00:05Z", "completed_at": "2026-01-02T10:02:00Z"}]
+    },
+    {
+      "repository_full_name": "example/project", "run_id": 3, "attempt": 1, "id": 301,
+      "name": "lint", "conclusion": "failure", "runner_name": "hosted",
+      "started_at": "2026-01-08T10:00:00Z", "completed_at": "2026-01-08T10:02:00Z",
+      "steps": [{"name": "lint", "conclusion": "failure", "started_at": "2026-01-08T10:00:10Z", "completed_at": "2026-01-08T10:01:50Z"}]
+    },
+    {
+      "repository_full_name": "example/project", "run_id": 3, "attempt": 1, "id": 302,
+      "name": "test", "conclusion": "success", "runner_name": "hosted",
+      "started_at": "2026-01-08T10:00:00Z", "completed_at": "2026-01-08T10:04:00Z",
+      "steps": [{"name": "suite", "conclusion": "success", "started_at": "2026-01-08T10:00:10Z", "completed_at": "2026-01-08T10:03:50Z"}]
+    },
+    {
+      "repository_full_name": "example/project", "run_id": 4, "attempt": 1, "id": 401,
+      "name": "test", "conclusion": "success", "runner_name": "hosted",
+      "started_at": "2026-01-09T10:00:00Z", "completed_at": "2026-01-09T10:03:00Z",
+      "steps": [{"name": "suite", "conclusion": "success", "started_at": "2026-01-09T10:00:10Z", "completed_at": "2026-01-09T10:02:50Z"}]
+    },
+    {
+      "repository_full_name": "example/project", "run_id": 5, "attempt": 1, "id": 501,
+      "name": "test", "conclusion": "success", "runner_name": "hosted",
+      "started_at": "2026-01-03T10:00:00Z", "completed_at": "2026-01-03T10:02:00Z",
+      "steps": [{"name": "suite", "conclusion": "success", "started_at": "2026-01-03T10:00:10Z", "completed_at": "2026-01-03T10:01:50Z"}]
+    },
+    {
+      "repository_full_name": "example/project", "run_id": 6, "attempt": 1, "id": 601,
+      "name": "test", "conclusion": "success", "runner_name": "hosted",
+      "started_at": "2026-01-12T10:00:00Z", "completed_at": "2026-01-12T10:04:00Z",
+      "steps": [{"name": "suite", "conclusion": "success", "started_at": "2026-01-12T10:00:10Z", "completed_at": "2026-01-12T10:03:50Z"}]
+    },
+    {
+      "repository_full_name": "example/project", "run_id": 7, "attempt": 1, "id": 701,
+      "name": "update", "conclusion": "success", "runner_name": "hosted",
+      "started_at": "2026-01-13T10:00:00Z", "completed_at": "2026-01-13T10:02:10Z",
+      "steps": [{"name": "update", "conclusion": "success", "started_at": "2026-01-13T10:00:10Z", "completed_at": "2026-01-13T10:02:00Z"}]
+    },
+    {
+      "repository_full_name": "example/project", "run_id": 8, "attempt": 1, "id": 801,
+      "name": "test", "conclusion": "failure", "runner_name": "hosted",
+      "started_at": "2026-01-14T10:00:00Z", "completed_at": "2026-01-14T10:00:30Z", "steps": []
+    },
+    {
+      "repository_full_name": "example/project", "run_id": 8, "attempt": 2, "id": 802,
+      "name": "test", "conclusion": "success", "runner_name": "hosted",
+      "started_at": "2026-01-14T11:00:00Z", "completed_at": "2026-01-14T11:01:01Z",
+      "steps": [{"name": "suite", "conclusion": "success", "started_at": "2026-01-14T11:00:10Z", "completed_at": "2026-01-14T11:01:00Z"}]
+    }
+  ]
+}
+

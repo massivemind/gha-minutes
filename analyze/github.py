@@ -1,0 +1,185 @@
+"""Small read-only GitHub REST client and collector."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Iterable
+
+
+API = "https://api.github.com"
+NEXT_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
+
+
+def resolve_token() -> str:
+    """Get a token without logging it."""
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token:
+        return token.strip()
+    try:
+        result = subprocess.run(
+            ["gh", "auth", "token"],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=10,
+        )
+    except (FileNotFoundError, subprocess.SubprocessError) as exc:
+        raise SystemExit(
+            "No token found. Set GH_TOKEN or GITHUB_TOKEN, or sign in with gh."
+        ) from exc
+    token = result.stdout.strip()
+    if not token:
+        raise SystemExit("gh auth token returned no token")
+    return token
+
+
+class GitHubClient:
+    """GET-only client with pagination and bounded rate-limit backoff."""
+
+    def __init__(self, token: str, *, sleep=time.sleep, now=time.time):
+        self._token = token
+        self._sleep = sleep
+        self._now = now
+
+    def _request(self, url: str) -> tuple[object, dict[str, str]]:
+        if not url.startswith(API + "/"):
+            raise ValueError("refusing a non-GitHub API URL")
+        request = urllib.request.Request(
+            url,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {self._token}",
+                "User-Agent": "gha-minutes-read-only-analyzer",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+            method="GET",
+        )
+        for attempt in range(4):
+            try:
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    return json.load(response), dict(response.headers.items())
+            except urllib.error.HTTPError as exc:
+                headers = dict(exc.headers.items()) if exc.headers else {}
+                lower_headers = {key.casefold(): value for key, value in headers.items()}
+                limited = exc.code == 429 or (
+                    exc.code == 403 and (
+                        lower_headers.get("x-ratelimit-remaining") == "0"
+                        or "retry-after" in lower_headers
+                    )
+                )
+                if not limited or attempt == 3:
+                    raise RuntimeError(f"GitHub API request failed with HTTP {exc.code}") from None
+                retry = lower_headers.get("retry-after")
+                if retry and retry.isdigit():
+                    delay = int(retry)
+                else:
+                    reset = int(lower_headers.get("x-ratelimit-reset", "0") or 0)
+                    delay = max(1, reset - int(self._now()) + 1)
+                self._sleep(min(delay, 60))
+        raise AssertionError("unreachable")
+
+    def get(self, path_or_url: str) -> object:
+        url = path_or_url if path_or_url.startswith("https://") else API + path_or_url
+        data, _ = self._request(url)
+        return data
+
+    def paginate(self, path_or_url: str, key: str | None = None) -> list[dict]:
+        url = path_or_url if path_or_url.startswith("https://") else API + path_or_url
+        output: list[dict] = []
+        seen: set[str] = set()
+        while url:
+            if url in seen:
+                raise RuntimeError("GitHub pagination loop detected")
+            seen.add(url)
+            data, headers = self._request(url)
+            page = data.get(key, []) if key and isinstance(data, dict) else data
+            if not isinstance(page, list):
+                raise RuntimeError("unexpected GitHub pagination response")
+            output.extend(page)
+            match = NEXT_RE.search(headers.get("Link", ""))
+            url = match.group(1) if match else ""
+            if url and not url.startswith(API + "/"):
+                raise RuntimeError("refusing cross-origin pagination")
+        return output
+
+
+def _quoted(value: str) -> str:
+    return urllib.parse.quote(value, safe="")
+
+
+def _repositories(client: GitHubClient, owner: str) -> list[dict]:
+    owner_q = _quoted(owner)
+    account = client.get(f"/users/{owner_q}")
+    if not isinstance(account, dict):
+        raise RuntimeError("unexpected owner response")
+    if account.get("type") == "Organization":
+        return client.paginate(f"/orgs/{owner_q}/repos?type=all&per_page=100")
+
+    authenticated = client.get("/user")
+    if isinstance(authenticated, dict) and str(authenticated.get("login", "")).casefold() == owner.casefold():
+        repos = client.paginate("/user/repos?affiliation=owner&visibility=all&per_page=100")
+        return [
+            repo for repo in repos
+            if str(repo.get("owner", {}).get("login", "")).casefold() == owner.casefold()
+        ]
+    return client.paginate(f"/users/{owner_q}/repos?type=owner&per_page=100")
+
+
+def collect(client: GitHubClient, owner: str, days: int) -> dict:
+    """Collect runs and every job attempt. This function only issues GET requests."""
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    since = now - dt.timedelta(days=days)
+    created = urllib.parse.quote(f">={since:%Y-%m-%dT%H:%M:%SZ}", safe="")
+    repositories = _repositories(client, owner)
+    runs: list[dict] = []
+    jobs: list[dict] = []
+
+    for repo in sorted(repositories, key=lambda item: item.get("full_name", "")):
+        full_name = repo.get("full_name")
+        if not full_name:
+            continue
+        full_q = "/".join(_quoted(part) for part in str(full_name).split("/", 1))
+        repo_runs = client.paginate(
+            f"/repos/{full_q}/actions/runs?created={created}&per_page=100",
+            key="workflow_runs",
+        )
+        for run in repo_runs:
+            run["repository_full_name"] = full_name
+            runs.append(run)
+            attempts = max(1, int(run.get("run_attempt") or 1))
+            for attempt in range(1, attempts + 1):
+                attempt_jobs = client.paginate(
+                    f"/repos/{full_q}/actions/runs/{int(run['id'])}/attempts/{attempt}/jobs"
+                    "?filter=all&per_page=100",
+                    key="jobs",
+                )
+                for job in attempt_jobs:
+                    job["repository_full_name"] = full_name
+                    job["run_id"] = int(run["id"])
+                    job["attempt"] = attempt
+                    jobs.append(job)
+
+    return {
+        "schema_version": 1,
+        "owner": owner,
+        "days": days,
+        "collected_at": now.isoformat().replace("+00:00", "Z"),
+        "repositories": [
+            {
+                "full_name": repo.get("full_name"),
+                "default_branch": repo.get("default_branch", "main"),
+            }
+            for repo in repositories
+        ],
+        "runs": runs,
+        "jobs": jobs,
+    }
