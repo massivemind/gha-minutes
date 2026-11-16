@@ -6,9 +6,16 @@ from pathlib import Path
 from unittest import mock
 
 from analyze import cli
+from analyze.github import RateLimitExhausted
 
 
 class CliTests(unittest.TestCase):
+    def test_exhausted_rate_limit_exits_with_clear_message(self):
+        with mock.patch.object(cli, "resolve_token", return_value="not-a-real-token"), \
+             mock.patch.object(cli, "collect", side_effect=RateLimitExhausted(120)):
+            with self.assertRaisesRegex(SystemExit, "rate limit remained exhausted.*reset"):
+                cli.main(["example"])
+
     def test_skipped_repository_prints_one_line_and_report_lists_it(self):
         data = {
             "owner": "example", "days": 1, "repositories": [], "runs": [], "jobs": [],

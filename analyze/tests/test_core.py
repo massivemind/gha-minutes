@@ -6,6 +6,7 @@ from analyze.core import analyze_data, billed_minutes, render_report
 
 
 FIXTURE = pathlib.Path(__file__).parent / "fixtures" / "sample" / "dataset.json"
+PARTIAL_RERUN_FIXTURE = pathlib.Path(__file__).parent / "fixtures" / "partial_rerun" / "dataset.json"
 
 
 class CoreTests(unittest.TestCase):
@@ -26,7 +27,7 @@ class CoreTests(unittest.TestCase):
             "started_at": "2026-01-01T00:00:00Z", "completed_at": "2026-01-01T00:01:01Z",
         }), 0)
 
-    def test_runner_group_and_labels_classify_self_hosted_work(self):
+    def test_only_self_hosted_label_classifies_self_hosted_work(self):
         timing = {
             "runner_name": "runner", "started_at": "2026-01-01T00:00:00Z",
             "completed_at": "2026-01-01T00:01:01Z",
@@ -36,10 +37,24 @@ class CoreTests(unittest.TestCase):
         }), 2)
         self.assertEqual(billed_minutes({
             **timing, "runner_group_name": "Private runners", "labels": ["linux"],
-        }), 0)
+        }), 2)
         self.assertEqual(billed_minutes({
             **timing, "runner_group_name": "GitHub Actions", "labels": ["self-hosted", "linux"],
         }), 0)
+
+        metrics = analyze_data({
+            "owner": "example", "days": 1,
+            "repositories": [{"full_name": "example/private", "visibility": "private"}],
+            "runs": [{"repository_full_name": "example/private", "id": 1,
+                      "event": "push", "created_at": "2026-01-01T00:00:00Z"}],
+            "jobs": [{**timing, "repository_full_name": "example/private", "run_id": 1,
+                      "id": 1, "name": "larger", "runner_group_name": "Private runners",
+                      "labels": ["linux"]}],
+        })
+        self.assertEqual(metrics["billed_minutes"], 2)
+        self.assertEqual(metrics["larger_runner_minutes"], 2)
+        self.assertIn("non-default runner groups", render_report(metrics))
+        self.assertIn("pricing is not applied", render_report(metrics))
 
     def test_totals_and_free_dynamic_jobs(self):
         self.assertEqual(self.metrics["billed_minutes"], 23)
@@ -127,14 +142,14 @@ class CoreTests(unittest.TestCase):
         metrics = analyze_data({"owner": "example", "days": 1, "repositories": repositories,
                                 "runs": runs, "jobs": jobs})
         self.assertEqual(metrics["billed_minutes"], 3)
-        self.assertEqual(metrics["public_repo_minutes"], 4)
+        self.assertEqual(metrics["public_repo_minutes"], 2)
         self.assertEqual(metrics["reruns"], {
             "runs": 1, "all_attempt_minutes": 0, "later_attempt_minutes": 0,
         })
         self.assertEqual(next(row for row in metrics["per_repo"]
                               if row["repo"] == "example/public")["minutes"], 0)
         report = render_report(metrics)
-        self.assertIn("Free (public repository): 4 runner-minutes", report)
+        self.assertIn("Free (public repository): 2 runner-minutes", report)
         self.assertIn("ubuntu-latest", report)
         self.assertIn("OS minute multipliers", report)
         self.assertIn("larger-runner", report)
@@ -178,6 +193,45 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(self.metrics["reruns"], {
             "runs": 1, "all_attempt_minutes": 3, "later_attempt_minutes": 2
         })
+
+    def test_partial_rerun_carried_job_is_billed_once(self):
+        data = json.loads(PARTIAL_RERUN_FIXTURE.read_text(encoding="utf-8"))
+        metrics = analyze_data(data)
+        self.assertEqual(metrics["billed_minutes"], 4)
+        self.assertEqual(metrics["reruns"], {
+            "runs": 1, "all_attempt_minutes": 4, "later_attempt_minutes": 2,
+        })
+        test = next(row for row in metrics["workflow_jobs"] if row["job"] == "test")
+        self.assertEqual(test["billed"], 2)
+
+    def test_sibling_waste_counts_only_billed_minutes(self):
+        repositories = [
+            {"full_name": "example/private", "visibility": "private"},
+            {"full_name": "example/public", "visibility": "public"},
+        ]
+        runs = []
+        jobs = []
+        cases = (
+            (1, "example/private", "push", ["ubuntu-latest"], 2),
+            (2, "example/public", "push", ["ubuntu-latest"], 0),
+            (3, "example/private", "dynamic", ["ubuntu-latest"], 0),
+            (4, "example/private", "push", ["self-hosted"], 0),
+        )
+        for run_id, repo, event, labels, _expected in cases:
+            runs.append({"repository_full_name": repo, "id": run_id, "event": event,
+                         "created_at": "2026-01-01T00:00:00Z"})
+            jobs.extend([
+                {**self._job(repo, run_id, 1, labels=labels), "id": run_id * 100,
+                 "name": "fails", "conclusion": "failure"},
+                {**self._job(repo, run_id, 3, labels=labels), "id": run_id * 100 + 1,
+                 "name": "sibling"},
+            ])
+        metrics = analyze_data({"owner": "example", "days": 1,
+                                "repositories": repositories, "runs": runs, "jobs": jobs})
+        self.assertEqual(metrics["sibling_minutes"], 2)
+        self.assertEqual(metrics["sibling_runs"], [
+            {"repo": "example/private", "run_id": 1, "attempt": 1, "minutes": 2},
+        ])
 
     def test_projection_at_current_durations(self):
         self.assertEqual(self.metrics["projection_total"], 21)

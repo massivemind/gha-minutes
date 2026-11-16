@@ -5,6 +5,7 @@ import urllib.error
 from unittest import mock
 
 from analyze import github
+from analyze.core import analyze_data
 from analyze.github import API, GitHubClient
 
 
@@ -45,16 +46,61 @@ class GitHubClientTests(unittest.TestCase):
             self.assertEqual(client.get("/item"), {"ok": True})
         self.assertEqual(delays, [2])
 
+    def test_exhausted_rate_limit_is_distinct_from_access_error(self):
+        delays = []
+        client = GitHubClient("not-a-real-token", sleep=delays.append, now=lambda: 100)
+        limited = urllib.error.HTTPError(
+            f"{API}/item", 403, "rate limited",
+            {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "120"}, None,
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=[limited] * 4):
+            with self.assertRaisesRegex(github.RateLimitExhausted, "reset") as raised:
+                client.get("/item")
+        self.assertEqual(raised.exception.reset_at, 120)
+        self.assertEqual(delays, [21, 21, 21])
+
+    def test_exhausted_secondary_rate_limit_with_retry_after_is_distinct(self):
+        delays = []
+        client = GitHubClient("not-a-real-token", sleep=delays.append)
+        limited = urllib.error.HTTPError(
+            f"{API}/item", 403, "secondary rate limited", {"Retry-After": "2"}, None,
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=[limited] * 4):
+            with self.assertRaises(github.RateLimitExhausted):
+                client.get("/item")
+        self.assertEqual(delays, [2, 2, 2])
+
+    def test_secondary_rate_limit_body_is_distinct_without_retry_header(self):
+        delays = []
+        client = GitHubClient("not-a-real-token", sleep=delays.append)
+        limited = [
+            urllib.error.HTTPError(
+                f"{API}/item", 403, "forbidden", {},
+                io.BytesIO(b'{"message":"You have exceeded a secondary rate limit."}'),
+            )
+            for _ in range(4)
+        ]
+        with mock.patch("urllib.request.urlopen", side_effect=limited):
+            with self.assertRaises(github.RateLimitExhausted):
+                client.get("/item")
+        self.assertEqual(delays, [1, 1, 1])
+
     def test_busy_day_is_split_below_workflow_run_cap(self):
         class BusyClient:
             def __init__(self):
                 self.calls = []
 
-            def paginate_counted(self, path, key):
+            def counted_total(self, path, key):
                 self.calls.append(path)
                 if len(self.calls) == 1:
-                    return ([{"id": number} for number in range(1000)], 1500)
+                    return 1500
                 if len(self.calls) == 2:
+                    return 750
+                return 750
+
+            def paginate_counted(self, path, key):
+                self.calls.append(path)
+                if len(self.calls) == 3:
                     return ([{"id": number} for number in range(750)], 750)
                 return ([{"id": number} for number in range(750, 1500)], 750)
 
@@ -66,16 +112,15 @@ class GitHubClientTests(unittest.TestCase):
         )
         self.assertEqual(len(rows), 1500)
         self.assertEqual(len({row["id"] for row in rows}), 1500)
-        self.assertEqual(len(client.calls), 3)
+        self.assertEqual(len(client.calls), 5)
         self.assertTrue(all("created=" in call for call in client.calls))
+        self.assertTrue(all("per_page=1" in call for call in client.calls[:2]))
+        self.assertNotIn("per_page=100", client.calls[0])
 
     def test_split_ranges_must_reconcile_to_parent_total(self):
         client = mock.Mock()
-        client.paginate_counted.side_effect = [
-            ([{"id": number} for number in range(1000)], 1500),
-            ([{"id": 1}], 1),
-            ([{"id": 2}], 1),
-        ]
+        client.counted_total.side_effect = [1500, 1, 1]
+        client.paginate_counted.side_effect = [([{"id": 1}], 1), ([{"id": 2}], 1)]
         with self.assertRaisesRegex(RuntimeError, "split ranges fetched 2 of 1500"):
             github._workflow_runs_for_window(
                 client, "example/project",
@@ -85,6 +130,7 @@ class GitHubClientTests(unittest.TestCase):
 
     def test_incomplete_terminal_range_fails_loudly(self):
         client = mock.Mock()
+        client.counted_total.return_value = 2
         client.paginate_counted.return_value = ([{"id": 1}], 2)
         with self.assertRaisesRegex(RuntimeError, "fetched 1 of 2"):
             github._workflow_runs_for_window(
@@ -101,9 +147,12 @@ class GitHubClientTests(unittest.TestCase):
         ]
 
         class CollectionClient:
-            def paginate_counted(self, path, key):
+            def counted_total(self, path, key):
                 if "example/blocked" in path:
                     raise github.GitHubAPIError(403)
+                return 0
+
+            def paginate_counted(self, path, key):
                 return ([], 0)
 
         data = github.collect(CollectionClient(), "example", 1)
@@ -113,6 +162,44 @@ class GitHubClientTests(unittest.TestCase):
         self.assertEqual(data["repositories"], [
             {"full_name": "example/open", "default_branch": "trunk", "visibility": "public"}
         ])
+
+    @mock.patch("analyze.github._repositories")
+    def test_only_access_statuses_are_skipped(self, repositories):
+        repositories.return_value = [{"full_name": "example/blocked"}]
+        for status in (401, 403, 404):
+            with self.subTest(status=status):
+                client = mock.Mock()
+                client.counted_total.side_effect = github.GitHubAPIError(status)
+                data = github.collect(client, "example", 1)
+                self.assertEqual(data["skipped_repositories"][0]["http_status"], status)
+        client = mock.Mock()
+        client.counted_total.side_effect = github.GitHubAPIError(500)
+        with self.assertRaises(github.GitHubAPIError):
+            github.collect(client, "example", 1)
+
+    @mock.patch("analyze.github._repositories")
+    def test_rate_limit_exhaustion_is_never_skipped(self, repositories):
+        repositories.return_value = [{"full_name": "example/project"}]
+        client = mock.Mock()
+        client.counted_total.side_effect = github.RateLimitExhausted(120)
+        with self.assertRaises(github.RateLimitExhausted):
+            github.collect(client, "example", 1)
+
+    @mock.patch("analyze.github._repositories")
+    def test_missing_visibility_is_saved_as_unknown(self, repositories):
+        repositories.return_value = [{"full_name": "example/project", "default_branch": "main"}]
+        client = mock.Mock()
+        client.counted_total.return_value = 0
+        client.paginate_counted.return_value = ([], 0)
+        data = github.collect(client, "example", 1)
+        self.assertEqual(data["repositories"][0]["visibility"], "unknown")
+        data["runs"] = [{"repository_full_name": "example/project", "id": 1,
+                         "event": "push", "created_at": "2026-01-01T00:00:00Z"}]
+        data["jobs"] = [{"repository_full_name": "example/project", "run_id": 1,
+                         "id": 1, "name": "test", "runner_name": "hosted",
+                         "started_at": "2026-01-01T00:00:00Z",
+                         "completed_at": "2026-01-01T00:01:00Z"}]
+        self.assertEqual(analyze_data(data)["billed_minutes"], 1)
 
 
 if __name__ == "__main__":

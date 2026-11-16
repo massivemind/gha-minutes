@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from .core import analyze_data, render_report
-from .github import GitHubClient, collect, resolve_token
+from .github import GitHubClient, RateLimitExhausted, collect, resolve_token
 
 
 def parser() -> argparse.ArgumentParser:
@@ -55,7 +55,10 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit("owner is required unless --from-dir is used")
         token = resolve_token()
         client = GitHubClient(token)
-        data = collect(client, args.owner, args.days)
+        try:
+            data = collect(client, args.owner, args.days)
+        except RateLimitExhausted as exc:
+            raise SystemExit(str(exc)) from None
         for skipped in data.get("skipped_repositories") or []:
             print(
                 f"Skipped {skipped['full_name']} (HTTP {skipped['http_status']}).",

@@ -27,6 +27,22 @@ class GitHubAPIError(RuntimeError):
         super().__init__(f"GitHub API request failed with HTTP {status}")
 
 
+class RateLimitExhausted(RuntimeError):
+    """Bounded retries ended while GitHub still reported a rate limit."""
+
+    def __init__(self, reset_at: int | None = None):
+        self.reset_at = reset_at
+        if reset_at is None:
+            message = "GitHub API rate limit remained exhausted after retries"
+        else:
+            reset = dt.datetime.fromtimestamp(reset_at, tz=dt.timezone.utc)
+            message = (
+                "GitHub API rate limit remained exhausted after retries; "
+                f"reset reported for {reset:%d.%m.%Y %H:%M UTC}"
+            )
+        super().__init__(message)
+
+
 def resolve_token() -> str:
     """Get a token without logging it."""
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
@@ -79,20 +95,33 @@ class GitHubClient:
             except urllib.error.HTTPError as exc:
                 headers = dict(exc.headers.items()) if exc.headers else {}
                 lower_headers = {key.casefold(): value for key, value in headers.items()}
+                body = b""
+                if exc.code == 403 and exc.fp is not None:
+                    try:
+                        body = exc.read(4096).lower()
+                    except OSError:
+                        body = b""
+                secondary_limit = (
+                    b"secondary rate limit" in body or b"abuse detection" in body
+                )
                 limited = exc.code == 429 or (
                     exc.code == 403 and (
                         lower_headers.get("x-ratelimit-remaining") == "0"
                         or "retry-after" in lower_headers
+                        or secondary_limit
                     )
                 )
-                if not limited or attempt == 3:
+                if not limited:
                     raise GitHubAPIError(exc.code) from None
+                reset_value = lower_headers.get("x-ratelimit-reset", "")
+                reset_at = int(reset_value) if reset_value.isdigit() else None
+                if attempt == 3:
+                    raise RateLimitExhausted(reset_at) from None
                 retry = lower_headers.get("retry-after")
                 if retry and retry.isdigit():
                     delay = int(retry)
                 else:
-                    reset = int(lower_headers.get("x-ratelimit-reset", "0") or 0)
-                    delay = max(1, reset - int(self._now()) + 1)
+                    delay = max(1, (reset_at or 0) - int(self._now()) + 1)
                 self._sleep(min(delay, 60))
         raise AssertionError("unreachable")
 
@@ -145,6 +174,17 @@ class GitHubClient:
                 raise RuntimeError("refusing cross-origin pagination")
         return output, total if total is not None else 0
 
+    def counted_total(self, path_or_url: str, key: str) -> int:
+        """Read only the first item from a count-bearing endpoint."""
+        url = path_or_url if path_or_url.startswith("https://") else API + path_or_url
+        data, _ = self._request(url)
+        if not isinstance(data, dict) or not isinstance(data.get(key), list):
+            raise RuntimeError("unexpected GitHub count response")
+        total = data.get("total_count")
+        if not isinstance(total, int) or total < 0:
+            raise RuntimeError("GitHub response omitted a valid total_count")
+        return total
+
 
 def _quoted(value: str) -> str:
     return urllib.parse.quote(value, safe="")
@@ -179,8 +219,10 @@ def _workflow_runs_for_window(
     created = urllib.parse.quote(
         f"{start:%Y-%m-%dT%H:%M:%SZ}..{end:%Y-%m-%dT%H:%M:%SZ}", safe=""
     )
-    path = f"/repos/{full_q}/actions/runs?created={created}&per_page=100"
-    rows, total = client.paginate_counted(path, key="workflow_runs")
+    base = f"/repos/{full_q}/actions/runs?created={created}"
+    total = client.counted_total(base + "&per_page=1", key="workflow_runs")
+    if total == 0:
+        return []
     if total >= WORKFLOW_RUN_CAP:
         span = int((end - start).total_seconds())
         if span <= 0:
@@ -198,6 +240,12 @@ def _workflow_runs_for_window(
                 f"split ranges fetched {len(split_rows)} of {total}"
             )
         return split_rows
+    rows, fetched_total = client.paginate_counted(base + "&per_page=100", key="workflow_runs")
+    if fetched_total != total:
+        raise RuntimeError(
+            f"workflow-run range changed while fetching {full_name}: "
+            f"count was {total}, then {fetched_total}"
+        )
     if len(rows) != total:
         raise RuntimeError(
             f"incomplete workflow-run range for {full_name}: fetched {len(rows)} of {total}"
@@ -269,7 +317,11 @@ def collect(client: GitHubClient, owner: str, days: int) -> dict:
             {
                 "full_name": repo.get("full_name"),
                 "default_branch": repo.get("default_branch", "main"),
-                "visibility": repo.get("visibility") or ("private" if repo.get("private") else "public"),
+                "visibility": (
+                    repo.get("visibility")
+                    or ("private" if repo.get("private") is True else
+                        "public" if repo.get("private") is False else "unknown")
+                ),
             }
             for repo in readable_repositories
         ],
