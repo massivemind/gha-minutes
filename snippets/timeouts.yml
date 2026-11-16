@@ -1,0 +1,21 @@
+# Every job needs its own timeout. Step timeouts can add a tighter inner bound.
+name: Timeout example
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Fast checks
+        timeout-minutes: 5
+        run: ./run-fast-checks
+      - name: Test suite
+        timeout-minutes: 10
+        run: ./run-tests
+

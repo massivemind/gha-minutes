@@ -1,0 +1,33 @@
+# Copy one canceller for each heavy job. Replace the heavy job itself with yours.
+name: Per-job cancellation example
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  heavy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - run: ./run-heavy-tests
+
+  cancel-after-heavy-failure:
+    needs: heavy
+    if: ${{ !cancelled() && needs.heavy.result == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    # Only this tiny job can cancel a run. Test jobs keep read-only permissions.
+    permissions:
+      actions: write
+    steps:
+      # No checkout and no polling. Send one request for this run only.
+      - name: Cancel unfinished siblings
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh api --method POST
+          "/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/cancel"
+

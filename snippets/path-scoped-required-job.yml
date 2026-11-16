@@ -1,0 +1,78 @@
+# Keep the required job present. Only its expensive step is conditional.
+# The classifier selects ALL expensive work when it cannot prove a safe narrow run.
+name: Path-scoped required job example
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Weekly full coverage. Adjust the quiet time for your repository.
+    - cron: '17 3 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  classify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      expensive: ${{ steps.changes.outputs.expensive }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - id: changes
+        name: Select expensive work
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          # Fail closed. Only a successful, fully classified diff may select less.
+          expensive=true
+          base=''
+          if [[ "$EVENT_NAME" == pull_request && -n "$PR_BASE" ]]; then
+            base="$PR_BASE"
+          elif [[ "$EVENT_NAME" == push && -n "$BEFORE" && ! "$BEFORE" =~ ^0+$ ]]; then
+            base="$BEFORE"
+          fi
+
+          if [[ -n "$base" ]] && changed=$(git diff --name-only "$base" "$HEAD_SHA"); then
+            expensive=false
+            unknown=false
+            while IFS= read -r path; do
+              [[ -z "$path" ]] && continue
+              case "$path" in
+                .github/workflows/*|package-lock.json|pnpm-lock.yaml|yarn.lock|requirements*.txt|pyproject.toml|uv.lock)
+                  expensive=true ;;
+                src/*|tests/*)
+                  expensive=true ;;
+                docs/*|*.md)
+                  : ;;
+                *)
+                  unknown=true ;;
+              esac
+            done <<< "$changed"
+            [[ "$unknown" == true ]] && expensive=true
+          fi
+
+          echo "expensive=$expensive" >> "$GITHUB_OUTPUT"
+
+  required-tests:
+    needs: classify
+    # A classifier failure or timeout still starts this job and runs the suite.
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Cheap required checks
+        run: ./run-cheap-checks
+      - name: Expensive suite
+        if: ${{ needs.classify.outputs.expensive != 'false' }}
+        run: ./run-expensive-suite
+
