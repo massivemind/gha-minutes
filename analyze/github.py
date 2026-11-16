@@ -188,10 +188,16 @@ def _workflow_runs_for_window(
                 f"workflow-run range {start.isoformat()} still reaches the {WORKFLOW_RUN_CAP}-run cap"
             )
         midpoint = start + dt.timedelta(seconds=span // 2)
-        return (
+        split_rows = (
             _workflow_runs_for_window(client, full_name, start, midpoint)
             + _workflow_runs_for_window(client, full_name, midpoint + dt.timedelta(seconds=1), end)
         )
+        if len(split_rows) != total:
+            raise RuntimeError(
+                f"incomplete workflow-run range for {full_name}: "
+                f"split ranges fetched {len(split_rows)} of {total}"
+            )
+        return split_rows
     if len(rows) != total:
         raise RuntimeError(
             f"incomplete workflow-run range for {full_name}: fetched {len(rows)} of {total}"

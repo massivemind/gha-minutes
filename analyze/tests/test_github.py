@@ -53,8 +53,10 @@ class GitHubClientTests(unittest.TestCase):
             def paginate_counted(self, path, key):
                 self.calls.append(path)
                 if len(self.calls) == 1:
-                    return ([{"id": number} for number in range(100)], 1500)
-                return ([{"id": len(self.calls)}], 1)
+                    return ([{"id": number} for number in range(1000)], 1500)
+                if len(self.calls) == 2:
+                    return ([{"id": number} for number in range(750)], 750)
+                return ([{"id": number} for number in range(750, 1500)], 750)
 
         client = BusyClient()
         rows = github._workflow_runs_for_window(
@@ -62,9 +64,24 @@ class GitHubClientTests(unittest.TestCase):
             dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc),
             dt.datetime(2026, 1, 1, 23, 59, 59, tzinfo=dt.timezone.utc),
         )
-        self.assertEqual(len(rows), 2)
-        self.assertGreater(len(client.calls), 1)
+        self.assertEqual(len(rows), 1500)
+        self.assertEqual(len({row["id"] for row in rows}), 1500)
+        self.assertEqual(len(client.calls), 3)
         self.assertTrue(all("created=" in call for call in client.calls))
+
+    def test_split_ranges_must_reconcile_to_parent_total(self):
+        client = mock.Mock()
+        client.paginate_counted.side_effect = [
+            ([{"id": number} for number in range(1000)], 1500),
+            ([{"id": 1}], 1),
+            ([{"id": 2}], 1),
+        ]
+        with self.assertRaisesRegex(RuntimeError, "split ranges fetched 2 of 1500"):
+            github._workflow_runs_for_window(
+                client, "example/project",
+                dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc),
+                dt.datetime(2026, 1, 1, 23, 59, 59, tzinfo=dt.timezone.utc),
+            )
 
     def test_incomplete_terminal_range_fails_loudly(self):
         client = mock.Mock()

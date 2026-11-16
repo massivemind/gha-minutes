@@ -53,8 +53,8 @@ We examined 5 private repositories in one 30-day window in late 2026.
 
 - 480 workflow runs used about 10,700 billed minutes.
 - Run counts stayed flat while a green run became 3–13× longer in four weeks.
-- 35 % of the minutes were push-to-main runs that re-tested a tree whose pull
-  request run had already passed.
+- About 35 % of the minutes were push-to-main runs that re-tested a tree whose
+  pull request run had already passed.
 - 54 % of one busy 48-hour window bought no new information.
 - Most red runs failed at a check the local gate could have run.
 

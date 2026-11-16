@@ -113,22 +113,28 @@ class CoreTests(unittest.TestCase):
         ]
         runs = [
             {**self._run(1, workflow_id=1, head_sha="public", conclusion="success", minute=1),
-             "repository_full_name": "example/public", "event": "push"},
+             "repository_full_name": "example/public", "event": "push", "run_attempt": 2},
             {**self._run(2, workflow_id=1, head_sha="private", conclusion="success", minute=2),
              "repository_full_name": "example/private", "event": "push"},
         ]
         jobs = [
-            self._job("example/public", 1, 2, labels=["ubuntu-latest", "linux", "x64"]),
+            {**self._job("example/public", 1, 2, labels=["ubuntu-latest", "linux", "x64"]),
+             "attempt": 1},
+            {**self._job("example/public", 1, 2, labels=["ubuntu-latest", "linux", "x64"]),
+             "attempt": 2, "id": 101},
             self._job("example/private", 2, 3, labels=["ubuntu-latest", "linux", "x64"]),
         ]
         metrics = analyze_data({"owner": "example", "days": 1, "repositories": repositories,
                                 "runs": runs, "jobs": jobs})
         self.assertEqual(metrics["billed_minutes"], 3)
-        self.assertEqual(metrics["public_repo_minutes"], 2)
+        self.assertEqual(metrics["public_repo_minutes"], 4)
+        self.assertEqual(metrics["reruns"], {
+            "runs": 1, "all_attempt_minutes": 0, "later_attempt_minutes": 0,
+        })
         self.assertEqual(next(row for row in metrics["per_repo"]
                               if row["repo"] == "example/public")["minutes"], 0)
         report = render_report(metrics)
-        self.assertIn("Free (public repository): 2 runner-minutes", report)
+        self.assertIn("Free (public repository): 4 runner-minutes", report)
         self.assertIn("ubuntu-latest", report)
         self.assertIn("OS minute multipliers", report)
         self.assertIn("larger-runner", report)

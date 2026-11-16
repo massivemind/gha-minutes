@@ -285,8 +285,9 @@ def analyze_data(data: dict) -> dict:
     rerun_attempt_minutes = 0
     for job in jobs:
         if int(job.get("attempt") or job.get("run_attempt") or 1) > 1:
-            run = run_by_key.get((str(job.get("repository_full_name") or "unknown"), int(job.get("run_id") or 0)), {})
-            if run.get("event") != "dynamic":
+            repo = str(job.get("repository_full_name") or "unknown")
+            run = run_by_key.get((repo, int(job.get("run_id") or 0)), {})
+            if run.get("event") != "dynamic" and visibility.get(repo) != "public":
                 rerun_attempt_minutes += billed_minutes(job)
 
     timestamps = [parse_time(run.get("created_at")) for run in runs]
