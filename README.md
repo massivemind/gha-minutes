@@ -89,7 +89,7 @@ Savings overlap. Do not add the rows together.
 | Cancel siblings after one heavy job fails | An upper bound: `ceil(full) - ceil(elapsed)` per sibling, minus at least one rounded canceller minute; latency reduces it further | A second independent failure may wait for the next round | Whether faster feedback is worth seeing one failure at a time |
 | Batch review fixes into one push | The cost of superseded PR runs | Larger local batches need a reliable local gate | Which local evidence is required before a push |
 | Move slow nightly fixtures to weekly and on-change | Most unchanged nightly fixture runs | An unrelated regression can wait up to a week | Whether the fixture suite is a merge gate or a periodic safety net |
-| Defer automated dependency PR testing to an integration batch | The dependency-PR share, less marker jobs | Security and compatibility feedback is delayed | Maximum acceptable delay and who batches updates |
+| Defer non-required dependency-PR work to an integration batch | The non-required dependency-PR share, less marker jobs | Extra security and compatibility feedback is delayed; required checks still run | Maximum acceptable delay and who batches updates |
 | Set a timeout on every job | Rare until it matters; caps the worst case | A valid slow run can be stopped | The longest legitimate duration plus a safe margin |
 
 For a slow pytest suite, profile locally with `pytest --durations=100` before
@@ -102,8 +102,9 @@ can make a fast run invalid.
 - [Per-heavy-job cancellation](snippets/cancel-on-failure.yml) gives only the
   tiny canceller job `actions: write`. It does not check out code.
 - [Dependabot author guard and marker](snippets/dependabot-marker.yml) checks
-  `github.event.pull_request.user.login`, not `github.actor`. The marker is
-  visible, but it is not a merge gate.
+  `github.event.pull_request.user.login`, not `github.actor`. The required job
+  always runs, including for Dependabot. The marker may explain deferral of
+  additional non-required work, but it is not a merge gate.
 - [Path-scoped expensive steps](snippets/path-scoped-required-job.yml) keeps a
   required job present. Its classifier selects all expensive work when a
   workflow file, lockfile, unknown path, or diff error is seen. A weekly run

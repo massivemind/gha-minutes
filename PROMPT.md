@@ -145,9 +145,10 @@ missing base, shallow history, or any diff error. Keep cheap work in the
 required job. Add a weekly full scheduled run. A schedule is a safety net, not
 evidence that a skipped required job blocked a merge.
 
-For Dependabot deferral, guard by pull-request author and provide a one-minute
-marker job that explains the policy. Confirm auto-merge and branch rules
-separately. Never claim the marker prevents a merge.
+For Dependabot deferral, never guard or skip a required job. Only non-required
+work may be deferred. Guard the explanatory one-minute marker by pull-request
+author, confirm auto-merge and branch rules separately, and never claim the
+marker prevents a merge or replaces required test evidence.
 
 HAND OFF:
 

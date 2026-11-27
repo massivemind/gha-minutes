@@ -8,6 +8,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).parents[2]
 SNIPPET = ROOT / "snippets" / "path-scoped-required-job.yml"
+DEPENDABOT_SNIPPET = ROOT / "snippets" / "dependabot-marker.yml"
 
 
 def extract_run_block(path):
@@ -53,6 +54,18 @@ class PathScopedSnippetTests(unittest.TestCase):
     def test_renames_out_of_and_into_expensive_paths_stay_expensive(self):
         self.assertEqual(self._classify_rename("docs/core.md", "src/core.py"), "expensive=true")
         self.assertEqual(self._classify_rename("src/core.py", "docs/core.md"), "expensive=true")
+
+
+class DependabotSnippetTests(unittest.TestCase):
+    def test_dependabot_snippet_never_skips_required_check(self):
+        text = DEPENDABOT_SNIPPET.read_text(encoding="utf-8")
+        required = text.split("  required-tests:\n", 1)[1].split(
+            "\n  dependabot-marker:\n", 1
+        )[0]
+        self.assertNotIn("    if:", required)
+        self.assertIn("Required tests always run", text)
+        self.assertIn("additional NON-REQUIRED work", text)
+        self.assertIn("Required tests ran", text)
 
 
 if __name__ == "__main__":
