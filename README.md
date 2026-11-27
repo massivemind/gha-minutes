@@ -61,7 +61,8 @@ allowance, runner-pricing, and account data that this analyzer does not collect.
 
 An active job with no completion time is never treated as a completed zero-minute
 job. It is listed under **Incomplete jobs**, excluded from duration/minute totals,
-and makes the report status explicitly incomplete.
+and makes the report status explicitly incomplete. An attempt whose jobs all lack
+timestamps is retained and reported the same way instead of being dropped.
 
 ## Anonymous case study
 
@@ -105,8 +106,9 @@ can make a fast run invalid.
   unfinished job is disposable; isolate unrelated required checks elsewhere.
 - [Dependabot author guard and marker](snippets/dependabot-marker.yml) checks
   `github.event.pull_request.user.login`, not `github.actor`. The required job
-  always runs, including for Dependabot. The marker may explain deferral of
-  additional non-required work, but it is not a merge gate.
+  always runs, including for Dependabot, and the marker waits for that job to
+  succeed before saying it ran. The marker may explain deferral of additional
+  non-required work, but it is not a merge gate.
 - [Path-scoped expensive steps](snippets/path-scoped-required-job.yml) keeps a
   required job present. Its classifier selects all expensive work when a
   workflow file, lockfile, unknown path, or diff error is seen. A weekly run
@@ -150,7 +152,8 @@ work.
 The analyzer uses only the Python standard library. It follows REST pagination,
 splits capped workflow-run queries into smaller ranges, checks each range against
 `total_count`, backs off on rate limits, and discovers older runs updated by a
-rerun. It selects each attempt by that attempt's own job start/completion interval,
+rerun by listing from 30 days before the report window. It selects each attempt by
+that attempt's own job start/completion interval,
 excluding jobs copied from earlier attempts, and dates each job's minutes by that
 job's own start time rather than the original run's creation time.
 Every attempt's job pages must match `total_count` by both row count and unique job
@@ -160,9 +163,10 @@ A REST redirect is followed only when it remains on the exact same HTTPS origin
 downgrades are rejected before authorization can be sent to the destination.
 A repository that returns HTTP 401, 403, or 404 is skipped,
 named on one error line, and listed in the report. Saved data lives in one
-`dataset.json` file so tests and reviews can stay offline. Save directories are
-forced to `0700`; datasets and generated reports are atomically written `0600`,
-independent of the caller's umask.
+`dataset.json` file so tests and reviews can stay offline. A newly created save
+directory is forced to `0700`; an existing directory keeps its mode and is named
+on stderr. Datasets and generated reports are atomically written `0600`, independent
+of the caller's umask.
 
 GitHub's workflow-run response does not safely expose the historical
 `refs/pull/N/merge` tree. The report shows PR-head content matches as candidates
@@ -178,12 +182,14 @@ python3 -m unittest discover -s analyze/tests
 ```
 
 The implementation is in [analyze](analyze), with offline fixtures in
-[analyze/tests](analyze/tests). The repository's own read-only test workflow is
-[test.yml](.github/workflows/test.yml). Maintainers can run
+[analyze/tests](analyze/tests). The repository's own read-only
+[test workflow](.github/workflows/test.yml) runs Python 3.7 on Ubuntu 22.04 and
+the current Python on `ubuntu-latest`. Maintainers can run
 [scrub-check.sh](scripts/scrub-check.sh) with a private denylist before a public
 release. It scans current tracked content without following worktree symlinks and
-every reachable historical blob, commit, and tag. On a match it emits only the
-object/path, line number, and denylist rule number; the matched value is suppressed.
+every reachable historical blob, commit, tag, and tree entry name. On a match it
+emits only the object/path, line or tree-entry number, and denylist rule number;
+the matched value is suppressed.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution rules. The project is
 licensed under the [MIT License](LICENSE).
