@@ -1,4 +1,6 @@
+import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -9,6 +11,48 @@ SCRUB = ROOT / "scripts" / "scrub-check.sh"
 
 
 class ScrubCheckTests(unittest.TestCase):
+    def test_scrubber_uses_grep_casefold_and_word_boundaries_with_mawk(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = pathlib.Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(
+                ["git", "config", "core.hooksPath", "/dev/null"],
+                cwd=repo, check=True,
+            )
+            subprocess.run(
+                ["git", "config", "user.name", "Fixture"], cwd=repo, check=True
+            )
+            subprocess.run(
+                ["git", "config", "user.email", "fixture@example.invalid"],
+                cwd=repo, check=True,
+            )
+            current = repo / "current.txt"
+            current.write_text(
+                "Contact ACME-Holding today\nthe acmeword here\n", encoding="utf-8"
+            )
+            subprocess.run(["git", "add", "current.txt"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
+            denylist = repo / "denylist"
+            denylist.write_text("acme-holding\n\\bacmeword\\b\n", encoding="utf-8")
+
+            mawk = shutil.which("mawk")
+            self.assertIsNotNone(mawk)
+            fixture_bin = repo / "bin"
+            fixture_bin.mkdir()
+            os.symlink(mawk, fixture_bin / "awk")
+            env = {**os.environ, "PATH": f"{fixture_bin}:{os.environ['PATH']}"}
+            result = subprocess.run(
+                ["bash", str(SCRUB), str(denylist)], cwd=repo, env=env,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                timeout=30, check=False,
+            )
+            combined = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("tracked current.txt:1 (rule 1)", combined)
+            self.assertIn("tracked current.txt:2 (rule 2)", combined)
+            self.assertNotIn("ACME-Holding", combined)
+            self.assertNotIn("acmeword", combined)
+
     def test_scrubber_suppresses_values_and_scans_history(self):
         historical_value = "fixture-private-marker-731"
         current_value = "fixture-current-marker-842"

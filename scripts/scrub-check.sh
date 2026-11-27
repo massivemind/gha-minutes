@@ -23,10 +23,7 @@ record_file_lines() {
   while IFS= read -r line; do
     printf '%s:%s (rule %s)\n' "$label" "$line" "$rule" >> "$hits_file"
   done < <(
-    LC_ALL=C awk -v pattern="$pattern" '
-      BEGIN { IGNORECASE = 1 }
-      $0 ~ pattern { print FNR }
-    ' < "$path" 2>/dev/null
+    LC_ALL=C grep -nEi -- "$pattern" "$path" 2>/dev/null | cut -d: -f1
   )
 }
 
@@ -35,10 +32,7 @@ record_text_lines() {
   while IFS= read -r line; do
     printf '%s:%s (rule %s)\n' "$label" "$line" "$rule" >> "$hits_file"
   done < <(
-    LC_ALL=C awk -v pattern="$pattern" '
-      BEGIN { IGNORECASE = 1 }
-      $0 ~ pattern { print FNR }
-    ' <<< "$text" 2>/dev/null
+    LC_ALL=C grep -nEi -- "$pattern" <<< "$text" 2>/dev/null | cut -d: -f1
   )
 }
 
@@ -48,10 +42,8 @@ record_object_lines() {
     printf '%s:%s (rule %s)\n' "$label" "$line" "$rule" >> "$hits_file"
   done < <(
     git cat-file "$type" "$object" |
-      LC_ALL=C awk -v pattern="$pattern" '
-        BEGIN { IGNORECASE = 1 }
-        $0 ~ pattern { print FNR }
-      ' 2>/dev/null
+      LC_ALL=C grep -nEi -- "$pattern" 2>/dev/null |
+      cut -d: -f1
   )
 }
 
@@ -61,8 +53,9 @@ while IFS= read -r pattern || [[ -n "$pattern" ]]; do
   [[ -z "$pattern" ]] && continue
   rule_number=$((rule_number + 1))
 
-  if ! LC_ALL=C awk -v pattern="$pattern" 'BEGIN { IGNORECASE = 1; "probe" ~ pattern }' \
-      </dev/null >/dev/null 2>&1; then
+  LC_ALL=C grep -Ei -- "$pattern" </dev/null >/dev/null 2>&1
+  pattern_status=$?
+  if [[ $pattern_status -gt 1 ]]; then
     printf 'invalid expression (rule %s)\n' "$rule_number" >> "$hits_file"
     invalid=1
     continue
