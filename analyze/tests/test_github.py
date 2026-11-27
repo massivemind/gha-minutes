@@ -292,7 +292,8 @@ class GitHubClientTests(unittest.TestCase):
             client, "example", 2,
             now=dt.datetime(2026, 11, 3, tzinfo=dt.timezone.utc),
         )
-        self.assertIn("created=2020-01-01", client.run_query)
+        self.assertIn("created=2026-10-02", client.run_query)
+        self.assertNotIn("created=2020-01-01", client.run_query)
         self.assertEqual(data["runs"][0]["included_attempts"], [2])
         self.assertEqual([job["attempt"] for job in data["jobs"]], [2])
         metrics = analyze_data(data)
@@ -362,6 +363,42 @@ class GitHubClientTests(unittest.TestCase):
         metrics = analyze_data(data)
         self.assertEqual(metrics["raw_hosted_minutes"], 61)
         self.assertEqual(metrics["per_day"], {"2026-11-02": 61})
+
+    @mock.patch("analyze.github._repositories")
+    def test_timestamp_less_attempt_is_retained_as_incomplete(self, repositories):
+        repositories.return_value = [{
+            "full_name": "example/project", "default_branch": "main",
+            "visibility": "private",
+        }]
+
+        class QueuedClient:
+            def counted_total(self, path, key):
+                return 1
+
+            def paginate_counted(self, path, key):
+                if key == "jobs":
+                    return ([{
+                        "id": 901, "name": "queued", "conclusion": None,
+                        "runner_name": None, "runner_group_name": None,
+                        "labels": [], "started_at": None, "completed_at": None,
+                        "steps": [],
+                    }], 1)
+                return ([{
+                    "id": 9, "name": "CI", "event": "push",
+                    "conclusion": None, "run_attempt": 1,
+                    "created_at": "2026-11-02T12:00:00Z",
+                    "updated_at": "2026-11-02T12:01:00Z",
+                    "head_branch": "main",
+                }], 1)
+
+        data = github.collect(
+            QueuedClient(), "example", 2,
+            now=dt.datetime(2026, 11, 3, tzinfo=dt.timezone.utc),
+        )
+        self.assertEqual(data["runs"][0]["included_attempts"], [1])
+        self.assertEqual([job["id"] for job in data["jobs"]], [901])
+        metrics = analyze_data(data)
+        self.assertEqual(metrics["incomplete_jobs"][0]["job"], "queued")
 
 
 if __name__ == "__main__":

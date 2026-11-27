@@ -16,7 +16,7 @@ import urllib.request
 API = "https://api.github.com"
 NEXT_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
 WORKFLOW_RUN_CAP = 1000
-WORKFLOW_RUN_HISTORY_START = dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc)
+RERUN_LOOKBACK_DAYS = 30
 
 
 class GitHubAPIError(RuntimeError):
@@ -364,7 +364,7 @@ def collect(
         repo_jobs: list[dict] = []
         try:
             discovered_runs = _workflow_runs_for_window(
-                client, full_name, WORKFLOW_RUN_HISTORY_START, now
+                client, full_name, since - dt.timedelta(days=RERUN_LOOKBACK_DAYS), now
             )
             candidate_runs = []
             for run in discovered_runs:
@@ -397,7 +397,12 @@ def collect(
                         _job_attempt_signature(job) for job in attempt_jobs
                     )
                     attempt_start, attempt_end = _attempt_interval(interval_jobs)
-                    if not _overlaps_window(attempt_start, attempt_end, since, now):
+                    attempt_timestamps_missing = bool(interval_jobs) and (
+                        attempt_start is None and attempt_end is None
+                    )
+                    if not attempt_timestamps_missing and not _overlaps_window(
+                        attempt_start, attempt_end, since, now
+                    ):
                         continue
                     included_attempts.append(attempt)
                     for job, carried in zip(attempt_jobs, carried_flags):
@@ -407,6 +412,7 @@ def collect(
                         job["run_id"] = int(run["id"])
                         job["attempt"] = attempt
                         job["carried_from_earlier_attempt"] = carried
+                        job["attempt_timestamps_missing"] = attempt_timestamps_missing
                         job["attempt_started_at"] = (
                             job_start.isoformat().replace("+00:00", "Z")
                             if job_start else None

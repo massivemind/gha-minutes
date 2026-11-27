@@ -171,7 +171,8 @@ def analyze_data(data: dict) -> dict:
             "started_at": str(job.get("started_at") or "not started"),
         }
         for job in jobs
-        if job.get("completed_at") is None and job.get("conclusion") is None
+        if job.get("attempt_timestamps_missing") is True
+        or (job.get("completed_at") is None and job.get("conclusion") is None)
     ]
 
     billable_by_job: dict[tuple[str, int, int, int], int] = {}
