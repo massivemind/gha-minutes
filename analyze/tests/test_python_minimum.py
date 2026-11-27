@@ -13,12 +13,18 @@ class PythonMinimumTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("Python 3.7 or newer", readme)
+        self.assertIn("runs-on: ubuntu-22.04", workflow)
         self.assertIn("python-version: '3.7'", workflow)
-        self.assertRegex(
-            workflow,
-            re.compile(r"uses: actions/setup-python@[0-9a-f]{40}(?:\s|$)"),
+        self.assertIn("runs-on: ubuntu-latest", workflow)
+        self.assertIn("python-version: '3.x'", workflow)
+        setup_python = re.compile(
+            r"uses: actions/setup-python@[0-9a-f]{40}(?:\s|$)"
         )
-        self.assertIn("python3 -m unittest discover -s analyze/tests", workflow)
+        self.assertEqual(len(setup_python.findall(workflow)), 2)
+        self.assertEqual(workflow.count("timeout-minutes: 5"), 2)
+        self.assertEqual(
+            workflow.count("python3 -m unittest discover -s analyze/tests"), 2
+        )
 
 
 if __name__ == "__main__":
