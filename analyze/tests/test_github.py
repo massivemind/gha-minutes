@@ -201,6 +201,49 @@ class GitHubClientTests(unittest.TestCase):
                          "completed_at": "2026-01-01T00:01:00Z"}]
         self.assertEqual(analyze_data(data)["billed_minutes"], 1)
 
+    @mock.patch("analyze.github._repositories")
+    def test_rerun_attempt_uses_its_own_window_and_day(self, repositories):
+        repositories.return_value = [{
+            "full_name": "example/project", "default_branch": "main",
+            "visibility": "private",
+        }]
+
+        class RerunClient:
+            def __init__(self):
+                self.run_query = ""
+
+            def counted_total(self, path, key):
+                self.run_query = path
+                return 1
+
+            def paginate_counted(self, path, key):
+                return ([{
+                    "id": 42, "name": "CI", "event": "push", "conclusion": "success",
+                    "run_attempt": 2, "created_at": "2026-10-31T12:00:00Z",
+                    "updated_at": "2026-11-02T12:01:01Z",
+                }], 1)
+
+            def paginate(self, path, key):
+                attempt = 2 if "/attempts/2/" in path else 1
+                day = "2026-11-02" if attempt == 2 else "2026-10-31"
+                return [{
+                    "id": 1000 + attempt, "name": "test", "conclusion": "success",
+                    "runner_name": "hosted", "started_at": f"{day}T12:00:00Z",
+                    "completed_at": f"{day}T12:01:01Z", "steps": [],
+                }]
+
+        client = RerunClient()
+        data = github.collect(
+            client, "example", 2,
+            now=dt.datetime(2026, 11, 3, tzinfo=dt.timezone.utc),
+        )
+        self.assertIn("created=2020-01-01", client.run_query)
+        self.assertEqual(data["runs"][0]["included_attempts"], [2])
+        self.assertEqual([job["attempt"] for job in data["jobs"]], [2])
+        metrics = analyze_data(data)
+        self.assertEqual(metrics["per_day"], {"2026-11-02": 2})
+        self.assertEqual(metrics["reruns"]["later_attempt_minutes"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

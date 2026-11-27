@@ -11,12 +11,12 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Iterable
 
 
 API = "https://api.github.com"
 NEXT_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
 WORKFLOW_RUN_CAP = 1000
+WORKFLOW_RUN_HISTORY_START = dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc)
 
 
 class GitHubAPIError(RuntimeError):
@@ -253,18 +253,49 @@ def _workflow_runs_for_window(
     return rows
 
 
-def _day_ranges(start: dt.datetime, end: dt.datetime) -> Iterable[tuple[dt.datetime, dt.datetime]]:
-    cursor = start
-    while cursor <= end:
-        next_day = (cursor + dt.timedelta(days=1)).replace(hour=0, minute=0, second=0)
-        range_end = min(end, next_day - dt.timedelta(seconds=1))
-        yield cursor, range_end
-        cursor = range_end + dt.timedelta(seconds=1)
+def _attempt_interval(jobs: list[dict]) -> tuple[dt.datetime | None, dt.datetime | None]:
+    """Return the attempt's own job interval, preserving an active end."""
+    starts = [
+        value for value in (parse_api_time(job.get("started_at")) for job in jobs)
+        if value is not None
+    ]
+    completions = [
+        value for value in (parse_api_time(job.get("completed_at")) for job in jobs)
+        if value is not None
+    ]
+    start = min(starts or completions, default=None)
+    end = None if any(job.get("completed_at") is None for job in jobs) else max(
+        completions or starts, default=None
+    )
+    return start, end
 
 
-def collect(client: GitHubClient, owner: str, days: int) -> dict:
+def parse_api_time(value: object) -> dt.datetime | None:
+    if not value:
+        return None
+    return dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+
+
+def _overlaps_window(
+    start: dt.datetime | None,
+    end: dt.datetime | None,
+    window_start: dt.datetime,
+    window_end: dt.datetime,
+) -> bool:
+    if start is None:
+        return False
+    return start <= window_end and (end is None or end >= window_start)
+
+
+def collect(
+    client: GitHubClient,
+    owner: str,
+    days: int,
+    *,
+    now: dt.datetime | None = None,
+) -> dict:
     """Collect runs and every job attempt. This function only issues GET requests."""
-    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    now = (now or dt.datetime.now(dt.timezone.utc)).replace(microsecond=0)
     since = now - dt.timedelta(days=days)
     repositories = _repositories(client, owner)
     runs: list[dict] = []
@@ -281,24 +312,46 @@ def collect(client: GitHubClient, owner: str, days: int) -> dict:
         repo_runs: list[dict] = []
         repo_jobs: list[dict] = []
         try:
-            for range_start, range_end in _day_ranges(since, now):
-                repo_runs.extend(_workflow_runs_for_window(
-                    client, full_name, range_start, range_end
-                ))
-            for run in repo_runs:
+            discovered_runs = _workflow_runs_for_window(
+                client, full_name, WORKFLOW_RUN_HISTORY_START, now
+            )
+            candidate_runs = []
+            for run in discovered_runs:
+                created = parse_api_time(run.get("created_at"))
+                updated = parse_api_time(run.get("updated_at"))
+                if ((created is not None and created >= since)
+                        or (updated is not None and updated >= since)):
+                    candidate_runs.append(run)
+            for run in candidate_runs:
                 run["repository_full_name"] = full_name
                 attempts = max(1, int(run.get("run_attempt") or 1))
+                included_attempts: list[int] = []
                 for attempt in range(1, attempts + 1):
                     attempt_jobs = client.paginate(
                         f"/repos/{full_q}/actions/runs/{int(run['id'])}/attempts/{attempt}/jobs"
                         "?filter=all&per_page=100",
                         key="jobs",
                     )
+                    attempt_start, attempt_end = _attempt_interval(attempt_jobs)
+                    if not _overlaps_window(attempt_start, attempt_end, since, now):
+                        continue
+                    included_attempts.append(attempt)
                     for job in attempt_jobs:
                         job["repository_full_name"] = full_name
                         job["run_id"] = int(run["id"])
                         job["attempt"] = attempt
+                        job["attempt_started_at"] = (
+                            attempt_start.isoformat().replace("+00:00", "Z")
+                            if attempt_start else None
+                        )
+                        job["attempt_completed_at"] = (
+                            attempt_end.isoformat().replace("+00:00", "Z")
+                            if attempt_end else None
+                        )
                         repo_jobs.append(job)
+                if included_attempts:
+                    run["included_attempts"] = included_attempts
+                    repo_runs.append(run)
         except GitHubAPIError as exc:
             if exc.status not in {401, 403, 404}:
                 raise

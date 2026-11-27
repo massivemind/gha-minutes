@@ -180,7 +180,6 @@ def analyze_data(data: dict) -> dict:
 
     per_repo = collections.defaultdict(lambda: {"runs": set(), "minutes": 0})
     per_trigger = collections.defaultdict(lambda: {"runs": set(), "minutes": 0})
-    per_day = collections.Counter()
     for run in runs:
         repo = _repo(run)
         key = (repo, int(run["id"]))
@@ -190,8 +189,16 @@ def analyze_data(data: dict) -> dict:
         trigger = _trigger(run, defaults)
         per_trigger[trigger]["runs"].add(key)
         per_trigger[trigger]["minutes"] += cost
-        day = str(run.get("created_at") or "unknown")[:10]
-        per_day[day] += cost
+
+    per_day = collections.Counter()
+    for index, job in enumerate(jobs):
+        day = str(
+            job.get("attempt_started_at")
+            or job.get("started_at")
+            or job.get("completed_at")
+            or "unknown"
+        )[:10]
+        per_day[day] += billable_by_job.get(_job_key(job, index), 0)
 
     job_groups = collections.defaultdict(list)
     weekly_groups = collections.defaultdict(list)
@@ -206,7 +213,9 @@ def analyze_data(data: dict) -> dict:
         if job.get("runner_name") and seconds > 0:
             job_groups[name].append(seconds / 60)
         if job.get("runner_name") and job.get("conclusion") == "success" and seconds > 0:
-            weekly_groups[(name, _week(run.get("created_at")))].append(seconds / 60)
+            weekly_groups[(name, _week(
+                job.get("attempt_started_at") or job.get("started_at") or run.get("created_at")
+            ))].append(seconds / 60)
         for step in job.get("steps") or []:
             step_seconds = duration_seconds(step)
             if step_seconds > 0:
@@ -345,7 +354,10 @@ def analyze_data(data: dict) -> dict:
         if int(job.get("attempt") or job.get("run_attempt") or 1) > 1:
             rerun_attempt_minutes += billable_by_job.get(_job_key(job, index), 0)
 
-    timestamps = [parse_time(run.get("created_at")) for run in runs]
+    timestamps = [
+        parse_time(job.get("attempt_started_at") or job.get("started_at"))
+        for job in jobs
+    ]
     timestamps = [value for value in timestamps if value]
     newest = max(timestamps) if timestamps else dt.datetime.now(dt.timezone.utc)
     recent_cutoff = newest - dt.timedelta(days=7)
@@ -356,8 +368,16 @@ def analyze_data(data: dict) -> dict:
         if run.get("event") == "dynamic":
             continue
         counts[repo] += 1
-        created = parse_time(run.get("created_at"))
-        if run.get("conclusion") == "success" and created and created >= recent_cutoff:
+        run_times = [
+            parsed
+            for job in jobs
+            if str(job.get("repository_full_name") or "unknown") == repo
+            and int(job.get("run_id") or 0) == int(run["id"])
+            for parsed in [parse_time(job.get("attempt_started_at") or job.get("started_at"))]
+            if parsed is not None
+        ]
+        activity = max(run_times, default=None)
+        if run.get("conclusion") == "success" and activity and activity >= recent_cutoff:
             recent_success_costs[repo].append(run_cost[(repo, int(run["id"]))])
     projection = []
     for repo in sorted(counts):
