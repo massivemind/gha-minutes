@@ -10,7 +10,7 @@ workflow.
 
 ## Five-minute quick start
 
-You need Python 3 and a GitHub token with read-only access to the repositories
+You need Python 3.7 or newer and a GitHub token with read-only access to the repositories
 you want to inspect. The analyzer reads `GH_TOKEN`, then `GITHUB_TOKEN`, then
 tries `gh auth token`. It does not print the token or response headers.
 
