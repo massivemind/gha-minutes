@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 from .core import analyze_data, render_report
@@ -32,13 +33,32 @@ def _load(directory: Path) -> dict:
 
 
 def _save(directory: Path, data: dict) -> None:
-    directory.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(directory, 0o700)
     path = directory / "dataset.json"
-    temporary = directory / "dataset.json.tmp"
-    with temporary.open("w", encoding="utf-8") as handle:
-        json.dump(data, handle, indent=2, sort_keys=True)
-        handle.write("\n")
-    os.replace(temporary, path)
+    _write_private_text(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
+
+
+def _write_private_text(path: Path, content: str) -> None:
+    """Atomically replace a saved artifact with mode 0600, independent of umask."""
+    descriptor, temporary_name = tempfile.mkstemp(
+        dir=str(path.parent), prefix=f".{path.name}.", text=True
+    )
+    temporary = Path(temporary_name)
+    try:
+        os.chmod(temporary, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            descriptor = -1
+            handle.write(content)
+        os.replace(temporary, path)
+        os.chmod(path, 0o600)
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -69,6 +89,6 @@ def main(argv: list[str] | None = None) -> int:
 
     metrics = analyze_data(data)
     report = render_report(metrics)
-    args.output.write_text(report, encoding="utf-8")
+    _write_private_text(args.output, report)
     print(f"Wrote {args.output}")
     return 0

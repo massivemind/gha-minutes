@@ -156,7 +156,9 @@ Every attempt's job pages must match `total_count` by both row count and unique 
 IDs; response header names are normalized before following `Link` pagination.
 A repository that returns HTTP 401, 403, or 404 is skipped,
 named on one error line, and listed in the report. Saved data lives in one
-`dataset.json` file so tests and reviews can stay offline.
+`dataset.json` file so tests and reviews can stay offline. Save directories are
+forced to `0700`; datasets and generated reports are atomically written `0600`,
+independent of the caller's umask.
 
 GitHub's workflow-run response does not safely expose the historical
 `refs/pull/N/merge` tree. The report shows PR-head content matches as candidates
