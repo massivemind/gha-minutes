@@ -129,6 +129,8 @@ def _carried_job_keys(
         for index, job in ordered_jobs:
             key = _job_key(job, index)
             attempt = key[2]
+            if job.get("carried_from_earlier_attempt") is True:
+                carried.add(key)
             signature = (
                 str(job.get("name") or ""),
                 str(job.get("started_at") or ""),
@@ -232,6 +234,8 @@ def analyze_data(data: dict) -> dict:
 
     per_day = collections.Counter()
     for index, job in enumerate(jobs):
+        if _job_key(job, index) in carried_jobs:
+            continue
         day = str(
             job.get("attempt_started_at")
             or job.get("started_at")

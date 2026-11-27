@@ -299,6 +299,70 @@ class GitHubClientTests(unittest.TestCase):
         self.assertEqual(metrics["per_day"], {"2026-11-02": 2})
         self.assertEqual(metrics["reruns"]["later_attempt_minutes"], 2)
 
+    @mock.patch("analyze.github._repositories")
+    def test_partial_rerun_excludes_carried_jobs_from_attempt_window(self, repositories):
+        repositories.return_value = [{
+            "full_name": "example/project", "default_branch": "main",
+            "visibility": "private",
+        }]
+
+        def job(job_id, name, start, end, conclusion="success"):
+            return {
+                "id": job_id, "name": name, "conclusion": conclusion,
+                "runner_name": "hosted", "runner_group_name": "GitHub Actions",
+                "labels": ["ubuntu-latest"], "started_at": start,
+                "completed_at": end, "steps": [],
+            }
+
+        class PartialRerunClient:
+            def counted_total(self, path, key):
+                return 1
+
+            def paginate_counted(self, path, key):
+                if key != "jobs":
+                    return ([{
+                        "id": 42, "name": "CI", "event": "push",
+                        "conclusion": "success", "run_attempt": 2,
+                        "created_at": "2026-10-31T12:00:00Z",
+                        "run_started_at": "2026-11-02T09:00:00Z",
+                        "updated_at": "2026-11-02T10:01:00Z",
+                        "head_branch": "main",
+                    }], 1)
+                lint = job(
+                    11, "lint", "2026-10-31T12:00:00Z",
+                    "2026-10-31T12:02:00Z",
+                )
+                if "/attempts/1/" in path:
+                    return ([
+                        lint,
+                        job(
+                            12, "test", "2026-10-31T12:00:00Z",
+                            "2026-10-31T12:30:00Z", "failure",
+                        ),
+                    ], 2)
+                return ([
+                    lint,
+                    job(
+                        22, "test", "2026-11-02T09:00:00Z",
+                        "2026-11-02T10:01:00Z",
+                    ),
+                ], 2)
+
+        data = github.collect(
+            PartialRerunClient(), "example", 2,
+            now=dt.datetime(2026, 11, 3, tzinfo=dt.timezone.utc),
+        )
+        self.assertEqual(data["runs"][0]["included_attempts"], [2])
+        self.assertEqual(
+            {job["id"]: job["attempt_started_at"] for job in data["jobs"]},
+            {11: "2026-10-31T12:00:00Z", 22: "2026-11-02T09:00:00Z"},
+        )
+        self.assertTrue(data["jobs"][0]["carried_from_earlier_attempt"])
+        self.assertFalse(data["jobs"][1]["carried_from_earlier_attempt"])
+        metrics = analyze_data(data)
+        self.assertEqual(metrics["raw_hosted_minutes"], 61)
+        self.assertEqual(metrics["per_day"], {"2026-11-02": 61})
+
 
 if __name__ == "__main__":
     unittest.main()

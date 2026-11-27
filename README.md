@@ -150,8 +150,9 @@ work.
 The analyzer uses only the Python standard library. It follows REST pagination,
 splits capped workflow-run queries into smaller ranges, checks each range against
 `total_count`, backs off on rate limits, and discovers older runs updated by a
-rerun. It selects each attempt by that attempt's own job start/completion interval
-and dates its minutes by that attempt, not by the original run's creation time.
+rerun. It selects each attempt by that attempt's own job start/completion interval,
+excluding jobs copied from earlier attempts, and dates each job's minutes by that
+job's own start time rather than the original run's creation time.
 Every attempt's job pages must match `total_count` by both row count and unique job
 IDs; response header names are normalized before following `Link` pagination.
 A REST redirect is followed only when it remains on the exact same HTTPS origin

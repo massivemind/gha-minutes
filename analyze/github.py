@@ -312,6 +312,15 @@ def _attempt_interval(jobs: list[dict]) -> tuple[dt.datetime | None, dt.datetime
     return start, end
 
 
+def _job_attempt_signature(job: dict) -> tuple[str, str, str]:
+    """Identify a completed job copied into a later partial-rerun listing."""
+    return (
+        str(job.get("name") or ""),
+        str(job.get("started_at") or ""),
+        str(job.get("completed_at") or ""),
+    )
+
+
 def parse_api_time(value: object) -> dt.datetime | None:
     if not value:
         return None
@@ -368,27 +377,43 @@ def collect(
                 run["repository_full_name"] = full_name
                 attempts = max(1, int(run.get("run_attempt") or 1))
                 included_attempts: list[int] = []
+                earlier_job_signatures: set[tuple[str, str, str]] = set()
                 for attempt in range(1, attempts + 1):
                     attempt_jobs, _job_total = client.paginate_counted(
                         f"/repos/{full_q}/actions/runs/{int(run['id'])}/attempts/{attempt}/jobs"
                         "?filter=all&per_page=100",
                         key="jobs",
                     )
-                    attempt_start, attempt_end = _attempt_interval(attempt_jobs)
+                    carried_flags = []
+                    interval_jobs = []
+                    for job in attempt_jobs:
+                        signature = _job_attempt_signature(job)
+                        has_timing = bool(signature[1] and signature[2])
+                        carried = attempt > 1 and has_timing and signature in earlier_job_signatures
+                        carried_flags.append(carried)
+                        if not carried:
+                            interval_jobs.append(job)
+                    earlier_job_signatures.update(
+                        _job_attempt_signature(job) for job in attempt_jobs
+                    )
+                    attempt_start, attempt_end = _attempt_interval(interval_jobs)
                     if not _overlaps_window(attempt_start, attempt_end, since, now):
                         continue
                     included_attempts.append(attempt)
-                    for job in attempt_jobs:
+                    for job, carried in zip(attempt_jobs, carried_flags):
+                        job_start = parse_api_time(job.get("started_at"))
+                        job_end = parse_api_time(job.get("completed_at"))
                         job["repository_full_name"] = full_name
                         job["run_id"] = int(run["id"])
                         job["attempt"] = attempt
+                        job["carried_from_earlier_attempt"] = carried
                         job["attempt_started_at"] = (
-                            attempt_start.isoformat().replace("+00:00", "Z")
-                            if attempt_start else None
+                            job_start.isoformat().replace("+00:00", "Z")
+                            if job_start else None
                         )
                         job["attempt_completed_at"] = (
-                            attempt_end.isoformat().replace("+00:00", "Z")
-                            if attempt_end else None
+                            job_end.isoformat().replace("+00:00", "Z")
+                            if job_end else None
                         )
                         repo_jobs.append(job)
                 if included_attempts:
