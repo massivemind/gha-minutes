@@ -2,6 +2,7 @@ import io
 import datetime as dt
 import unittest
 import urllib.error
+import urllib.request
 from unittest import mock
 
 from analyze import github
@@ -66,7 +67,7 @@ class GitHubClientTests(unittest.TestCase):
         )
         response = io.BytesIO(b'{"ok": true}')
         response.headers = {}
-        with mock.patch("urllib.request.urlopen", side_effect=[limited, response]):
+        with mock.patch.object(client._opener, "open", side_effect=[limited, response]):
             self.assertEqual(client.get("/item"), {"ok": True})
         self.assertEqual(delays, [2])
 
@@ -77,7 +78,7 @@ class GitHubClientTests(unittest.TestCase):
             f"{API}/item", 403, "rate limited",
             {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "120"}, None,
         )
-        with mock.patch("urllib.request.urlopen", side_effect=[limited] * 4):
+        with mock.patch.object(client._opener, "open", side_effect=[limited] * 4):
             with self.assertRaisesRegex(github.RateLimitExhausted, "reset") as raised:
                 client.get("/item")
         self.assertEqual(raised.exception.reset_at, 120)
@@ -89,7 +90,7 @@ class GitHubClientTests(unittest.TestCase):
         limited = urllib.error.HTTPError(
             f"{API}/item", 403, "secondary rate limited", {"Retry-After": "2"}, None,
         )
-        with mock.patch("urllib.request.urlopen", side_effect=[limited] * 4):
+        with mock.patch.object(client._opener, "open", side_effect=[limited] * 4):
             with self.assertRaises(github.RateLimitExhausted):
                 client.get("/item")
         self.assertEqual(delays, [2, 2, 2])
@@ -104,10 +105,38 @@ class GitHubClientTests(unittest.TestCase):
             )
             for _ in range(4)
         ]
-        with mock.patch("urllib.request.urlopen", side_effect=limited):
+        with mock.patch.object(client._opener, "open", side_effect=limited):
             with self.assertRaises(github.RateLimitExhausted):
                 client.get("/item")
         self.assertEqual(delays, [1, 1, 1])
+
+    def test_redirects_are_same_origin_https_only_and_keep_auth_local(self):
+        handler_class = getattr(github, "SameOriginHTTPSRedirect",
+                                urllib.request.HTTPRedirectHandler)
+        unsafe_redirect = getattr(github, "UnsafeRedirect", RuntimeError)
+        handler = handler_class()
+        request = urllib.request.Request(
+            f"{API}/repos/example/project",
+            headers={"Authorization": "Bearer fixture-value"},
+        )
+        redirected = handler.redirect_request(
+            request, None, 302, "Found", {},
+            f"{API}/repos/example/project/actions",
+        )
+        self.assertEqual(redirected.full_url,
+                         f"{API}/repos/example/project/actions")
+        self.assertEqual(redirected.get_header("Authorization"),
+                         "Bearer fixture-value")
+        for destination in (
+            "https://example.test/collect",
+            "http://api.github.com/collect",
+            "https://api.github.com:8443/collect",
+        ):
+            with self.subTest(destination=destination):
+                with self.assertRaises(unsafe_redirect):
+                    handler.redirect_request(
+                        request, None, 302, "Found", {}, destination
+                    )
 
     def test_busy_day_is_split_below_workflow_run_cap(self):
         class BusyClient:

@@ -154,6 +154,9 @@ rerun. It selects each attempt by that attempt's own job start/completion interv
 and dates its minutes by that attempt, not by the original run's creation time.
 Every attempt's job pages must match `total_count` by both row count and unique job
 IDs; response header names are normalized before following `Link` pagination.
+A REST redirect is followed only when it remains on the exact same HTTPS origin
+(scheme, hostname, and normalized port). Cross-origin redirects and HTTPS
+downgrades are rejected before authorization can be sent to the destination.
 A repository that returns HTTP 401, 403, or 404 is skipped,
 named on one error line, and listed in the report. Saved data lives in one
 `dataset.json` file so tests and reviews can stay offline. Save directories are

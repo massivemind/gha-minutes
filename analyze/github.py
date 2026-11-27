@@ -43,6 +43,31 @@ class RateLimitExhausted(RuntimeError):
         super().__init__(message)
 
 
+class UnsafeRedirect(RuntimeError):
+    """A redirect would leave the original same-origin HTTPS boundary."""
+
+
+def _https_origin(url: str) -> tuple[str, str, int] | None:
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.casefold() != "https" or not parsed.hostname:
+        return None
+    try:
+        port = parsed.port or 443
+    except ValueError:
+        return None
+    return parsed.scheme.casefold(), parsed.hostname.casefold(), port
+
+
+class SameOriginHTTPSRedirect(urllib.request.HTTPRedirectHandler):
+    """Permit redirects only inside the exact original HTTPS origin."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        destination = urllib.parse.urljoin(req.full_url, newurl)
+        if _https_origin(req.full_url) != _https_origin(destination):
+            raise UnsafeRedirect("refusing a cross-origin or non-HTTPS API redirect")
+        return super().redirect_request(req, fp, code, msg, headers, destination)
+
+
 def resolve_token() -> str:
     """Get a token without logging it."""
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
@@ -74,6 +99,7 @@ class GitHubClient:
         self._token = token
         self._sleep = sleep
         self._now = now
+        self._opener = urllib.request.build_opener(SameOriginHTTPSRedirect())
 
     def _request(self, url: str) -> tuple[object, dict[str, str]]:
         if not url.startswith(API + "/"):
@@ -90,7 +116,7 @@ class GitHubClient:
         )
         for attempt in range(4):
             try:
-                with urllib.request.urlopen(request, timeout=30) as response:
+                with self._opener.open(request, timeout=30) as response:
                     return json.load(response), dict(response.headers.items())
             except urllib.error.HTTPError as exc:
                 headers = dict(exc.headers.items()) if exc.headers else {}
