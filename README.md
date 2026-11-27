@@ -47,6 +47,10 @@ The estimate does not apply OS minute multipliers (Windows ×2 and macOS ×10) o
 larger-runner pricing. The report lists every runner label seen so you can apply
 those adjustments.
 
+An active job with no completion time is never treated as a completed zero-minute
+job. It is listed under **Incomplete jobs**, excluded from duration/minute totals,
+and makes the report status explicitly incomplete.
+
 ## Anonymous case study
 
 We examined 5 private repositories in one 30-day window in late 2026.

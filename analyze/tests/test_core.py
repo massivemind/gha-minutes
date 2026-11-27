@@ -27,6 +27,30 @@ class CoreTests(unittest.TestCase):
             "started_at": "2026-01-01T00:00:00Z", "completed_at": "2026-01-01T00:01:01Z",
         }), 0)
 
+    def test_active_job_makes_report_explicitly_incomplete(self):
+        data = {
+            "owner": "example", "days": 1,
+            "repositories": [{"full_name": "example/private", "visibility": "private"}],
+            "runs": [{"repository_full_name": "example/private", "id": 9,
+                      "event": "push", "created_at": "2026-01-01T00:00:00Z"}],
+            "jobs": [{
+                "repository_full_name": "example/private", "run_id": 9, "attempt": 1,
+                "id": 901, "name": "still-running", "conclusion": None,
+                "runner_name": "hosted", "started_at": "2026-01-01T00:00:00Z",
+                "completed_at": None, "steps": [],
+            }],
+        }
+        metrics = analyze_data(data)
+        self.assertEqual(metrics["billed_minutes"], 0)
+        self.assertEqual(metrics["incomplete_jobs"], [{
+            "repo": "example/private", "run_id": 9, "attempt": 1,
+            "job": "still-running", "started_at": "2026-01-01T00:00:00Z",
+        }])
+        report = render_report(metrics)
+        self.assertIn("Report status: **INCOMPLETE**", report)
+        self.assertIn("excluded from every duration and minute total", report)
+        self.assertIn("still-running", report)
+
     def test_only_self_hosted_label_classifies_self_hosted_work(self):
         timing = {
             "runner_name": "runner", "started_at": "2026-01-01T00:00:00Z",

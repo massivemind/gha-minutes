@@ -146,6 +146,17 @@ def analyze_data(data: dict) -> dict:
         for repo in data.get("repositories", [])
     }
     carried_jobs = _carried_job_keys(jobs, run_by_key)
+    incomplete_jobs = [
+        {
+            "repo": str(job.get("repository_full_name") or "unknown"),
+            "run_id": int(job.get("run_id") or 0),
+            "attempt": int(job.get("attempt") or job.get("run_attempt") or 1),
+            "job": str(job.get("name") or "unknown"),
+            "started_at": str(job.get("started_at") or "not started"),
+        }
+        for job in jobs
+        if job.get("completed_at") is None and job.get("conclusion") is None
+    ]
 
     billable_by_job: dict[tuple[str, int, int, int], int] = {}
     run_cost = collections.Counter()
@@ -388,6 +399,7 @@ def analyze_data(data: dict) -> dict:
     return {
         "owner": data.get("owner", "unknown"), "days": int(data.get("days") or 0),
         "run_count": len(runs), "job_attempt_count": len(jobs),
+        "incomplete_jobs": incomplete_jobs,
         "billed_minutes": sum(run_cost.values()), "free_dynamic_minutes": free_dynamic,
         "public_repo_minutes": free_public, "self_hosted_minutes": self_hosted,
         "larger_runner_minutes": larger_runner,
@@ -431,6 +443,21 @@ def render_report(m: dict) -> str:
         f"Self-hosted work is listed outside the bill: {m['self_hosted_minutes']:,} runner-minutes.", "",
         f"Hosted work in non-default runner groups: {m['larger_runner_minutes']:,} billed minutes; "
         "larger-runner pricing is not applied.", "",
+    ]
+    if m["incomplete_jobs"]:
+        lines.extend([
+            f"Report status: **INCOMPLETE**. {len(m['incomplete_jobs'])} active job(s) have no "
+            "completion time and are excluded from every duration and minute total below.", "",
+            "## Incomplete jobs", "",
+            *_table(
+                ["Repository", "Run", "Attempt", "Job", "Started"],
+                ((row["repo"], row["run_id"], row["attempt"], row["job"], row["started_at"])
+                 for row in m["incomplete_jobs"]),
+            ), "",
+        ])
+    else:
+        lines.extend(["Report status: complete; no active jobs were present in the saved data.", ""])
+    lines.extend([
         "## Per repository", "",
         *_table(["Repository", "Runs", "Billed minutes"], ((r["repo"], r["runs"], r["minutes"]) for r in m["per_repo"])), "",
         "## Per workflow and job", "",
@@ -441,7 +468,7 @@ def render_report(m: dict) -> str:
         "## Per day", "",
         *_table(["Day", "Billed minutes"], m["per_day"].items()), "",
         "## Growth of green-job medians by week", "",
-    ]
+    ])
     growth_headers = ["Repository", "Workflow", "Job", *m["weeks"], "Last / first"]
     growth_rows = []
     for row in m["growth"]:
