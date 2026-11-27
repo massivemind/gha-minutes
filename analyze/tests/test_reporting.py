@@ -57,6 +57,31 @@ class ReportingTests(unittest.TestCase):
         self.assertIn("private-unknown", report)
         self.assertIn("public-unknown", report)
 
+    def test_sibling_savings_use_difference_of_rounded_jobs(self):
+        data = {
+            "owner": "example", "days": 1,
+            "repositories": [{"full_name": "example/private", "visibility": "private"}],
+            "runs": [{"repository_full_name": "example/private", "id": 7,
+                      "event": "push", "created_at": "2026-01-01T00:00:00Z"}],
+            "jobs": [
+                {"repository_full_name": "example/private", "run_id": 7, "attempt": 1,
+                 "id": 71, "name": "fails", "conclusion": "failure", "runner_name": "hosted",
+                 "runner_group_name": "GitHub Actions", "started_at": "2026-01-01T00:00:00Z",
+                 "completed_at": "2026-01-01T00:00:01Z", "steps": []},
+                {"repository_full_name": "example/private", "run_id": 7, "attempt": 1,
+                 "id": 72, "name": "boundary", "conclusion": "success", "runner_name": "hosted",
+                 "runner_group_name": "GitHub Actions", "started_at": "2026-01-01T00:00:00Z",
+                 "completed_at": "2026-01-01T00:01:00Z", "steps": []},
+            ],
+        }
+        metrics = analyze_data(data)
+        net = metrics.get("sibling_net_upper_bound", metrics.get("sibling_minutes"))
+        self.assertEqual(net, 0)
+        self.assertEqual(metrics.get("sibling_gross_minutes", 0), 0)
+        report = render_report(metrics)
+        self.assertIn("Cancellation latency is not present", report)
+        self.assertIn("not guaranteed savings", report)
+
 
 if __name__ == "__main__":
     unittest.main()

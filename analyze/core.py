@@ -355,7 +355,9 @@ def analyze_data(data: dict) -> dict:
             superseded[(category, "runs")] += 1
             superseded[(category, "minutes")] += run_cost[(_repo(run), int(run["id"]))]
 
-    sibling_minutes = 0
+    sibling_gross_minutes = 0
+    sibling_canceller_minutes = 0
+    sibling_net_upper_bound = 0
     sibling_runs = []
     jobs_by_run = collections.defaultdict(list)
     for index, job in enumerate(jobs):
@@ -370,7 +372,7 @@ def analyze_data(data: dict) -> dict:
         if not failures:
             continue
         first = min(parse_time(job["completed_at"]) for _, job in failures)
-        wasted = 0
+        gross = 0
         for index, job in run_jobs:
             if (index, job) in failures and parse_time(job.get("completed_at")) == first:
                 continue
@@ -380,12 +382,22 @@ def analyze_data(data: dict) -> dict:
             end = parse_time(job.get("completed_at"))
             if not job.get("runner_name") or not start or not end or end <= first:
                 continue
-            overlap = (end - max(start, first)).total_seconds()
-            if overlap > 0:
-                wasted += math.ceil(overlap / 60)
-        if wasted:
-            sibling_minutes += wasted
-            sibling_runs.append({"repo": key[0], "run_id": key[1], "attempt": key[2], "minutes": wasted})
+            full_rounded = billable_by_job.get(_job_key(job, index), 0)
+            elapsed_seconds = max(0.0, (first - start).total_seconds())
+            elapsed_rounded = math.ceil(elapsed_seconds / 60) if elapsed_seconds else 0
+            gross += max(0, full_rounded - elapsed_rounded)
+        if gross:
+            minimum_canceller = 1
+            net_upper_bound = max(0, gross - minimum_canceller)
+            sibling_gross_minutes += gross
+            sibling_canceller_minutes += minimum_canceller
+            sibling_net_upper_bound += net_upper_bound
+            sibling_runs.append({
+                "repo": key[0], "run_id": key[1], "attempt": key[2],
+                "gross_minutes": gross,
+                "minimum_canceller_minutes": minimum_canceller,
+                "net_upper_bound": net_upper_bound,
+            })
 
     rerun_runs = [run for run in runs if int(run.get("run_attempt") or 1) > 1]
     rerun_minutes = sum(run_cost[(_repo(run), int(run["id"]))] for run in rerun_runs)
@@ -448,7 +460,10 @@ def analyze_data(data: dict) -> dict:
             category: {"runs": superseded[(category, "runs")], "minutes": superseded[(category, "minutes")]}
             for category in ("red_or_cancelled", "green", "other")
         },
-        "sibling_minutes": sibling_minutes, "sibling_runs": sibling_runs,
+        "sibling_gross_minutes": sibling_gross_minutes,
+        "sibling_canceller_minutes": sibling_canceller_minutes,
+        "sibling_net_upper_bound": sibling_net_upper_bound,
+        "sibling_runs": sibling_runs,
         "reruns": {"runs": len(rerun_runs), "all_attempt_minutes": rerun_minutes, "later_attempt_minutes": rerun_attempt_minutes},
         "projection": projection, "projection_total": sum(row["minutes"] for row in projection),
     }
@@ -534,7 +549,12 @@ def render_report(m: dict) -> str:
     for category, label in (("red_or_cancelled", "Red or cancelled superseded PR runs"), ("green", "Green superseded PR runs"), ("other", "Other superseded PR runs")):
         value = m["superseded"][category]
         lines.append(f"- {label}: {value['runs']} runs, {value['minutes']} minutes.")
-    lines.append(f"- Sibling execution after a run's first failed job completed: {m['sibling_minutes']} minutes.")
+    lines.append(
+        "- Sibling-cancellation upper bound after per-job rounding and the minimum rounded "
+        f"canceller cost: {m['sibling_net_upper_bound']} raw runner-minutes "
+        f"({m['sibling_gross_minutes']} gross − {m['sibling_canceller_minutes']} canceller). "
+        "Cancellation latency is not present in the dataset, so this is not guaranteed savings."
+    )
     lines.append(f"- Runs with reruns: {m['reruns']['runs']}; {m['reruns']['all_attempt_minutes']} minutes across all attempts, including {m['reruns']['later_attempt_minutes']} in later attempts.")
     lines.extend(["", "A PR run's `head_sha` and `head_commit.tree_id` do not prove the merge tree that the workflow tested. "
                   "This report counts tree reuse only when the saved run has explicit `tested_tree` evidence.", "",

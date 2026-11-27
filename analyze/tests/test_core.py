@@ -208,9 +208,13 @@ class CoreTests(unittest.TestCase):
         }
 
     def test_sibling_minutes_after_failure(self):
-        self.assertEqual(self.metrics["sibling_minutes"], 2)
+        self.assertEqual(self.metrics["sibling_gross_minutes"], 2)
+        self.assertEqual(self.metrics["sibling_canceller_minutes"], 1)
+        self.assertEqual(self.metrics["sibling_net_upper_bound"], 1)
         self.assertEqual(self.metrics["sibling_runs"], [
-            {"repo": "example/project", "run_id": 3, "attempt": 1, "minutes": 2}
+            {"repo": "example/project", "run_id": 3, "attempt": 1,
+             "gross_minutes": 2, "minimum_canceller_minutes": 1,
+             "net_upper_bound": 1}
         ])
 
     def test_rerun_attempt(self):
@@ -252,9 +256,11 @@ class CoreTests(unittest.TestCase):
             ])
         metrics = analyze_data({"owner": "example", "days": 1,
                                 "repositories": repositories, "runs": runs, "jobs": jobs})
-        self.assertEqual(metrics["sibling_minutes"], 2)
+        self.assertEqual(metrics["sibling_net_upper_bound"], 1)
         self.assertEqual(metrics["sibling_runs"], [
-            {"repo": "example/private", "run_id": 1, "attempt": 1, "minutes": 2},
+            {"repo": "example/private", "run_id": 1, "attempt": 1,
+             "gross_minutes": 2, "minimum_canceller_minutes": 1,
+             "net_upper_bound": 1},
         ])
 
     def test_projection_at_current_durations(self):
