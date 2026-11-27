@@ -1,0 +1,55 @@
+import pathlib
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = pathlib.Path(__file__).parents[2]
+SCRUB = ROOT / "scripts" / "scrub-check.sh"
+
+
+class ScrubCheckTests(unittest.TestCase):
+    def test_scrubber_suppresses_values_and_scans_history(self):
+        historical_value = "fixture-private-marker-731"
+        current_value = "fixture-current-marker-842"
+        with tempfile.TemporaryDirectory() as directory:
+            repo = pathlib.Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "core.hooksPath", "/dev/null"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Fixture"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "fixture@example.invalid"], cwd=repo, check=True)
+
+            history = repo / "history.txt"
+            current = repo / "current.txt"
+            history.write_text(historical_value + "\n", encoding="utf-8")
+            current.write_text("clean\n", encoding="utf-8")
+            subprocess.run(["git", "add", "history.txt", "current.txt"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "fixture base"], cwd=repo, check=True)
+            history.write_text("removed\n", encoding="utf-8")
+            subprocess.run(["git", "commit", "-qam", "remove historical marker"], cwd=repo, check=True)
+            current.write_text(current_value + "\n", encoding="utf-8")
+
+            denylist = repo / "denylist"
+            denylist.write_text(
+                "fixture-private-marker-[0-9]+\nfixture-current-marker-[0-9]+\n",
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                ["bash", str(SCRUB), str(denylist)], cwd=repo,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                timeout=30, check=False,
+            )
+            combined = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 1)
+            if historical_value in combined or current_value in combined:
+                self.fail("scrubber exposed a matched fixture value")
+            self.assertRegex(
+                combined,
+                r"history blob [0-9a-f]+:history\.txt:1 \(rule 1\)",
+            )
+            self.assertIn("tracked current.txt:1 (rule 2)", combined)
+            self.assertIn("matched values suppressed", combined)
+
+
+if __name__ == "__main__":
+    unittest.main()

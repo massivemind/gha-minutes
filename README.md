@@ -175,7 +175,9 @@ The implementation is in [analyze](analyze), with offline fixtures in
 [analyze/tests](analyze/tests). The repository's own read-only test workflow is
 [test.yml](.github/workflows/test.yml). Maintainers can run
 [scrub-check.sh](scripts/scrub-check.sh) with a private denylist before a public
-release.
+release. It scans current tracked content without following worktree symlinks and
+every reachable historical blob, commit, and tag. On a match it emits only the
+object/path, line number, and denylist rule number; the matched value is suppressed.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution rules. The project is
 licensed under the [MIT License](LICENSE).
