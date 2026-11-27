@@ -67,6 +67,9 @@ class DependabotSnippetTests(unittest.TestCase):
         self.assertIn("Required tests always run", text)
         self.assertIn("additional NON-REQUIRED work", text)
         self.assertIn("Required tests ran", text)
+        marker = text.split("  dependabot-marker:\n", 1)[1]
+        self.assertIn("    needs: required-tests", marker)
+        self.assertIn("needs.required-tests.result == 'success'", marker)
 
 
 class CancellationSnippetTests(unittest.TestCase):

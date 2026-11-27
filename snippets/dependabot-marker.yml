@@ -17,7 +17,8 @@ jobs:
       - run: ./run-required-tests
 
   dependabot-marker:
-    if: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}
+    needs: required-tests
+    if: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && needs.required-tests.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 1
     permissions: {}
