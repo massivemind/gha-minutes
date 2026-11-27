@@ -149,6 +149,8 @@ splits capped workflow-run queries into smaller ranges, checks each range agains
 `total_count`, backs off on rate limits, and discovers older runs updated by a
 rerun. It selects each attempt by that attempt's own job start/completion interval
 and dates its minutes by that attempt, not by the original run's creation time.
+Every attempt's job pages must match `total_count` by both row count and unique job
+IDs; response header names are normalized before following `Link` pagination.
 A repository that returns HTTP 401, 403, or 404 is skipped,
 named on one error line, and listed in the report. Saved data lives in one
 `dataset.json` file so tests and reviews can stay offline.

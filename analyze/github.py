@@ -143,7 +143,8 @@ class GitHubClient:
             if not isinstance(page, list):
                 raise RuntimeError("unexpected GitHub pagination response")
             output.extend(page)
-            match = NEXT_RE.search(headers.get("Link", ""))
+            lower_headers = {key.casefold(): value for key, value in headers.items()}
+            match = NEXT_RE.search(lower_headers.get("link", ""))
             url = match.group(1) if match else ""
             if url and not url.startswith(API + "/"):
                 raise RuntimeError("refusing cross-origin pagination")
@@ -167,12 +168,27 @@ class GitHubClient:
                 if not isinstance(reported, int) or reported < 0:
                     raise RuntimeError("GitHub response omitted a valid total_count")
                 total = reported
+            elif data.get("total_count") != total:
+                raise RuntimeError("GitHub total_count changed during pagination")
             output.extend(data[key])
-            match = NEXT_RE.search(headers.get("Link", ""))
+            lower_headers = {name.casefold(): value for name, value in headers.items()}
+            match = NEXT_RE.search(lower_headers.get("link", ""))
             url = match.group(1) if match else ""
             if url and not url.startswith(API + "/"):
                 raise RuntimeError("refusing cross-origin pagination")
-        return output, total if total is not None else 0
+        expected = total if total is not None else 0
+        if len(output) != expected:
+            raise RuntimeError(
+                f"incomplete GitHub pagination: fetched {len(output)} of {expected}"
+            )
+        identifiers = [item.get("id") for item in output if isinstance(item, dict)]
+        if len(identifiers) != expected or any(identifier in {None, ""} for identifier in identifiers):
+            raise RuntimeError("counted GitHub pagination returned an item without an id")
+        if len(set(identifiers)) != expected:
+            raise RuntimeError(
+                f"counted GitHub pagination returned {len(set(identifiers))} unique ids of {expected}"
+            )
+        return output, expected
 
     def counted_total(self, path_or_url: str, key: str) -> int:
         """Read only the first item from a count-bearing endpoint."""
@@ -327,7 +343,7 @@ def collect(
                 attempts = max(1, int(run.get("run_attempt") or 1))
                 included_attempts: list[int] = []
                 for attempt in range(1, attempts + 1):
-                    attempt_jobs = client.paginate(
+                    attempt_jobs, _job_total = client.paginate_counted(
                         f"/repos/{full_q}/actions/runs/{int(run['id'])}/attempts/{attempt}/jobs"
                         "?filter=all&per_page=100",
                         key="jobs",

@@ -34,6 +34,30 @@ class GitHubClientTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "cross-origin"):
             client.paginate("/items?page=1")
 
+    def test_counted_pagination_asserts_total_unique_ids_and_normalizes_headers(self):
+        client = GitHubClient("not-a-real-token")
+        client._request = lambda url: ({
+            "total_count": 101,
+            "jobs": [{"id": number} for number in range(100)],
+        }, {})
+        with self.assertRaisesRegex(RuntimeError, "fetched 100 of 101"):
+            client.paginate_counted("/jobs", key="jobs")
+
+        pages = iter([
+            ({"total_count": 2, "jobs": [{"id": 1}]},
+             {"link": f'<{API}/jobs?page=2>; rel="next"'}),
+            ({"total_count": 2, "jobs": [{"id": 2}]}, {}),
+        ])
+        client._request = lambda url: next(pages)
+        self.assertEqual(client.paginate_counted("/jobs?page=1", key="jobs"),
+                         ([{"id": 1}, {"id": 2}], 2))
+
+        client._request = lambda url: ({
+            "total_count": 2, "jobs": [{"id": 7}, {"id": 7}],
+        }, {})
+        with self.assertRaisesRegex(RuntimeError, "1 unique ids of 2"):
+            client.paginate_counted("/jobs", key="jobs")
+
     def test_rate_limit_uses_retry_after_without_printing_headers(self):
         delays = []
         client = GitHubClient("not-a-real-token", sleep=delays.append)
@@ -218,21 +242,21 @@ class GitHubClientTests(unittest.TestCase):
                 return 1
 
             def paginate_counted(self, path, key):
+                if key == "jobs":
+                    attempt = 2 if "/attempts/2/" in path else 1
+                    day = "2026-11-02" if attempt == 2 else "2026-10-31"
+                    jobs = [{
+                        "id": 1000 + attempt, "name": "test", "conclusion": "success",
+                        "runner_name": "hosted", "runner_group_name": "GitHub Actions",
+                        "started_at": f"{day}T12:00:00Z",
+                        "completed_at": f"{day}T12:01:01Z", "steps": [],
+                    }]
+                    return jobs, 1
                 return ([{
                     "id": 42, "name": "CI", "event": "push", "conclusion": "success",
                     "run_attempt": 2, "created_at": "2026-10-31T12:00:00Z",
                     "updated_at": "2026-11-02T12:01:01Z",
                 }], 1)
-
-            def paginate(self, path, key):
-                attempt = 2 if "/attempts/2/" in path else 1
-                day = "2026-11-02" if attempt == 2 else "2026-10-31"
-                return [{
-                    "id": 1000 + attempt, "name": "test", "conclusion": "success",
-                    "runner_name": "hosted", "runner_group_name": "GitHub Actions",
-                    "started_at": f"{day}T12:00:00Z",
-                    "completed_at": f"{day}T12:01:01Z", "steps": [],
-                }]
 
         client = RerunClient()
         data = github.collect(
