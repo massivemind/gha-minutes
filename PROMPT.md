@@ -98,7 +98,11 @@ Use these push rules throughout:
    job duration up separately and sum them.
 7. Never merge a PR. The repository owner merges it.
 
-For sibling cancellation, use one tiny job per heavy job. Its shape is:
+For sibling cancellation, first confirm that failure of the heavy job is decisive
+and every other unfinished job in that workflow is disposable. The API call
+cancels the entire workflow run, including unrelated required checks; put those
+checks in another workflow instead. Then use one tiny job per decisive heavy job.
+Its shape is:
 `needs: <job>`,
 `if: ${{ !cancelled() && needs.<job>.result == 'failure' }}`,
 job-only `permissions: { actions: write }`, no checkout, one POST to the

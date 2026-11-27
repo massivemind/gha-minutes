@@ -1,7 +1,10 @@
-# Copy one canceller for each heavy job. Replace the heavy job itself with yours.
-# Cancelling the run may make the run conclude `cancelled`, not `failure`.
-# Tools that interpret CI outcomes should inspect individual job conclusions.
-name: Per-job cancellation example
+# WARNING: THIS CANCELS THE ENTIRE WORKFLOW RUN, not only one sibling job.
+# Use it only when failure of `heavy` is decisive and every unfinished job in this
+# workflow is disposable. Put unrelated required checks in a separate workflow;
+# otherwise this POST destroys their evidence and forces a rerun.
+# Copy one whole-run canceller for each decisive heavy job. Cancelling may make the
+# run conclude `cancelled`, so outcome tooling must inspect job conclusions.
+name: Decisive failure whole-run cancellation example
 
 on:
   workflow_dispatch:
@@ -16,7 +19,7 @@ jobs:
     steps:
       - run: ./run-heavy-tests
 
-  cancel-after-heavy-failure:
+  cancel-entire-run-after-heavy-failure:
     needs: heavy
     if: ${{ !cancelled() && needs.heavy.result == 'failure' }}
     runs-on: ubuntu-latest
@@ -26,7 +29,7 @@ jobs:
       actions: write
     steps:
       # No checkout and no polling. Send one request for this run only.
-      - name: Cancel unfinished siblings
+      - name: Cancel the entire workflow run
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-

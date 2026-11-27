@@ -99,8 +99,10 @@ can make a fast run invalid.
 
 ## Copy-paste patterns
 
-- [Per-heavy-job cancellation](snippets/cancel-on-failure.yml) gives only the
-  tiny canceller job `actions: write`. It does not check out code.
+- [Decisive-failure whole-run cancellation](snippets/cancel-on-failure.yml)
+  gives only the tiny canceller job `actions: write` and does not check out
+  code. The API cancels the entire workflow run, so use this only when every
+  unfinished job is disposable; isolate unrelated required checks elsewhere.
 - [Dependabot author guard and marker](snippets/dependabot-marker.yml) checks
   `github.event.pull_request.user.login`, not `github.actor`. The required job
   always runs, including for Dependabot. The marker may explain deferral of

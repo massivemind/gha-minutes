@@ -9,6 +9,7 @@ import unittest
 ROOT = pathlib.Path(__file__).parents[2]
 SNIPPET = ROOT / "snippets" / "path-scoped-required-job.yml"
 DEPENDABOT_SNIPPET = ROOT / "snippets" / "dependabot-marker.yml"
+CANCELLATION_SNIPPET = ROOT / "snippets" / "cancel-on-failure.yml"
 
 
 def extract_run_block(path):
@@ -66,6 +67,15 @@ class DependabotSnippetTests(unittest.TestCase):
         self.assertIn("Required tests always run", text)
         self.assertIn("additional NON-REQUIRED work", text)
         self.assertIn("Required tests ran", text)
+
+
+class CancellationSnippetTests(unittest.TestCase):
+    def test_cancellation_snippet_declares_whole_run_scope(self):
+        text = CANCELLATION_SNIPPET.read_text(encoding="utf-8")
+        self.assertIn("CANCELS THE ENTIRE WORKFLOW RUN", text)
+        self.assertIn("unrelated required checks in a separate workflow", text)
+        self.assertIn("every unfinished job", text)
+        self.assertIn("Cancel the entire workflow run", text)
 
 
 if __name__ == "__main__":
