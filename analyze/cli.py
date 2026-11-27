@@ -33,8 +33,17 @@ def _load(directory: Path) -> dict:
 
 
 def _save(directory: Path, data: dict) -> None:
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(directory, 0o700)
+    try:
+        directory.mkdir(mode=0o700, parents=True)
+    except FileExistsError:
+        if not directory.is_dir():
+            raise SystemExit(f"--save-dir is not a directory: {directory}") from None
+        print(
+            f"Using existing save directory without changing its mode: {directory}",
+            file=sys.stderr,
+        )
+    else:
+        os.chmod(directory, 0o700)
     path = directory / "dataset.json"
     _write_private_text(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
 

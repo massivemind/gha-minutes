@@ -39,8 +39,6 @@ class CliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             save_dir = root / "saved"
-            save_dir.mkdir(mode=0o777)
-            save_dir.chmod(0o777)
             output = root / "report.md"
             output.write_text("old\n", encoding="utf-8")
             output.chmod(0o666)
@@ -55,6 +53,24 @@ class CliTests(unittest.TestCase):
             self.assertEqual(save_dir.stat().st_mode & 0o777, 0o700)
             self.assertEqual((save_dir / "dataset.json").stat().st_mode & 0o777, 0o600)
             self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+
+    def test_existing_save_directory_mode_is_preserved_and_reported(self):
+        data = {
+            "owner": "example", "days": 1, "repositories": [], "runs": [], "jobs": [],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            save_dir = Path(directory) / "existing"
+            save_dir.mkdir(mode=0o777)
+            save_dir.chmod(0o777)
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                cli._save(save_dir, data)
+            self.assertEqual(save_dir.stat().st_mode & 0o777, 0o777)
+            self.assertEqual((save_dir / "dataset.json").stat().st_mode & 0o777, 0o600)
+            self.assertEqual(
+                stderr.getvalue(),
+                f"Using existing save directory without changing its mode: {save_dir}\n",
+            )
 
 
 if __name__ == "__main__":
