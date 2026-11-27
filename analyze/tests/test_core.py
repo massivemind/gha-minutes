@@ -2,7 +2,7 @@ import json
 import pathlib
 import unittest
 
-from analyze.core import analyze_data, billed_minutes, render_report
+from analyze.core import analyze_data, raw_rounded_minutes, render_report
 
 
 FIXTURE = pathlib.Path(__file__).parent / "fixtures" / "sample" / "dataset.json"
@@ -16,13 +16,13 @@ class CoreTests(unittest.TestCase):
         cls.metrics = analyze_data(cls.data)
 
     def test_rounding_and_never_started(self):
-        self.assertEqual(billed_minutes(self.data["jobs"][0]), 2)
+        self.assertEqual(raw_rounded_minutes(self.data["jobs"][0]), 2)
         cancelled = next(job for job in self.data["jobs"] if job["name"] == "cancelled-before-runner")
         self.assertEqual(cancelled["started_at"], "2026-01-14T12:00:00Z")
-        self.assertEqual(billed_minutes(cancelled), 0)
+        self.assertEqual(raw_rounded_minutes(cancelled), 0)
         self.assertFalse(any(row["job"] == "cancelled-before-runner"
                              for row in self.metrics["workflow_jobs"]))
-        self.assertEqual(billed_minutes({
+        self.assertEqual(raw_rounded_minutes({
             "runner_name": "local", "labels": ["self-hosted"],
             "started_at": "2026-01-01T00:00:00Z", "completed_at": "2026-01-01T00:01:01Z",
         }), 0)
@@ -41,7 +41,7 @@ class CoreTests(unittest.TestCase):
             }],
         }
         metrics = analyze_data(data)
-        self.assertEqual(metrics["billed_minutes"], 0)
+        self.assertEqual(metrics["raw_hosted_minutes"], 0)
         self.assertEqual(metrics["incomplete_jobs"], [{
             "repo": "example/private", "run_id": 9, "attempt": 1,
             "job": "still-running", "started_at": "2026-01-01T00:00:00Z",
@@ -56,13 +56,13 @@ class CoreTests(unittest.TestCase):
             "runner_name": "runner", "started_at": "2026-01-01T00:00:00Z",
             "completed_at": "2026-01-01T00:01:01Z",
         }
-        self.assertEqual(billed_minutes({
+        self.assertEqual(raw_rounded_minutes({
             **timing, "runner_group_name": "GitHub Actions", "labels": ["ubuntu-latest"],
         }), 2)
-        self.assertEqual(billed_minutes({
+        self.assertEqual(raw_rounded_minutes({
             **timing, "runner_group_name": "Private runners", "labels": ["linux"],
         }), 2)
-        self.assertEqual(billed_minutes({
+        self.assertEqual(raw_rounded_minutes({
             **timing, "runner_group_name": "GitHub Actions", "labels": ["self-hosted", "linux"],
         }), 0)
 
@@ -75,13 +75,13 @@ class CoreTests(unittest.TestCase):
                       "id": 1, "name": "larger", "runner_group_name": "Private runners",
                       "labels": ["linux"]}],
         })
-        self.assertEqual(metrics["billed_minutes"], 2)
+        self.assertEqual(metrics["raw_hosted_minutes"], 2)
         self.assertEqual(metrics["larger_runner_minutes"], 2)
         self.assertIn("non-default runner groups", render_report(metrics))
         self.assertIn("pricing is not applied", render_report(metrics))
 
     def test_totals_and_free_dynamic_jobs(self):
-        self.assertEqual(self.metrics["billed_minutes"], 23)
+        self.assertEqual(self.metrics["raw_hosted_minutes"], 23)
         self.assertEqual(self.metrics["free_dynamic_minutes"], 3)
         self.assertEqual(self.metrics["self_hosted_minutes"], 0)
         self.assertEqual(self.metrics["run_count"], 8)
@@ -165,7 +165,7 @@ class CoreTests(unittest.TestCase):
         ]
         metrics = analyze_data({"owner": "example", "days": 1, "repositories": repositories,
                                 "runs": runs, "jobs": jobs})
-        self.assertEqual(metrics["billed_minutes"], 3)
+        self.assertEqual(metrics["raw_hosted_minutes"], 3)
         self.assertEqual(metrics["public_repo_minutes"], 2)
         self.assertEqual(metrics["reruns"], {
             "runs": 1, "all_attempt_minutes": 0, "later_attempt_minutes": 0,
@@ -175,7 +175,7 @@ class CoreTests(unittest.TestCase):
         report = render_report(metrics)
         self.assertIn("Free (public repository): 2 runner-minutes", report)
         self.assertIn("ubuntu-latest", report)
-        self.assertIn("OS minute multipliers", report)
+        self.assertIn("Windows ×2 and macOS ×10", report)
         self.assertIn("larger-runner", report)
 
     @staticmethod
@@ -221,14 +221,14 @@ class CoreTests(unittest.TestCase):
     def test_partial_rerun_carried_job_is_billed_once(self):
         data = json.loads(PARTIAL_RERUN_FIXTURE.read_text(encoding="utf-8"))
         metrics = analyze_data(data)
-        self.assertEqual(metrics["billed_minutes"], 4)
+        self.assertEqual(metrics["raw_hosted_minutes"], 4)
         self.assertEqual(metrics["reruns"], {
             "runs": 1, "all_attempt_minutes": 4, "later_attempt_minutes": 2,
         })
         test = next(row for row in metrics["workflow_jobs"] if row["job"] == "test")
         self.assertEqual(test["billed"], 2)
 
-    def test_sibling_waste_counts_only_billed_minutes(self):
+    def test_sibling_waste_counts_only_raw_hosted_minutes(self):
         repositories = [
             {"full_name": "example/private", "visibility": "private"},
             {"full_name": "example/public", "visibility": "public"},
@@ -269,7 +269,6 @@ class CoreTests(unittest.TestCase):
             "Projection at today's durations",
         ):
             self.assertIn(heading, report)
-
 
 if __name__ == "__main__":
     unittest.main()

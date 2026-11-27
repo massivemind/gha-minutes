@@ -23,14 +23,15 @@ offline.
 MEASURE:
 
 1. Run the analyzer and read the generated report.
-2. Validate the billing model: each started job rounds up to a whole minute; a
+2. Validate the raw runner-minute model: each started job rounds up to a whole minute; a
    job that never received a runner counts as zero; Dependabot updater event
    `dynamic` is free, while CI on a Dependabot PR is ordinary workflow work.
-3. Identify billed minutes per repository, workflow/job, trigger, and day;
+3. Identify raw rounded hosted runner-minutes per repository, workflow/job, trigger, and day;
    median and p90 durations; weekly growth of green-job medians; slow steps;
    verified main runs re-testing an already-passed tree; superseded PR runs;
    sibling work after the first failed job; reruns; and the projection at
-   today's durations.
+   today's durations. Keep raw rounded minutes separate from OS-multiplied
+   usage, allowance consumption, pricing, and paid overage.
 4. Profile a slow local test suite locally, not in Actions. For pytest, start
    with `pytest --durations=100`. If considering xdist, test two workers,
    worker-scoped databases, connection capacity, fixed ports and files, and
@@ -93,7 +94,7 @@ Use these push rules throughout:
 4. Never use “Update branch” on an identical tree. If branch protection forces
    an update, explain the expected cost first.
 5. Batch approved changes into one integration PR before its first push.
-6. Before every push, state the expected billed minutes: round each expected
+6. Before every push, state the expected raw rounded runner-minutes: round each expected
    job duration up separately and sum them.
 7. Never merge a PR. The repository owner merges it.
 
@@ -151,7 +152,7 @@ separately. Never claim the marker prevents a merge.
 HAND OFF:
 
 Before the one authorized push, report the approved cuts, local test commands
-and results, changed required-check behavior, exact expected billed minutes,
+and results, changed required-check behavior, exact expected raw rounded runner-minutes,
 and rollback. After the next real PR, compare measured job conclusions and
 durations with the prediction. If a fail-closed lookup misses, allow the full
 suite to run and fix it in the next normal batch. Never rerun merely to

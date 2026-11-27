@@ -34,18 +34,23 @@ analyzer again from saved data without using the network:
 python3 -m analyze --from-dir gha-minutes-data --output report-again.md
 ```
 
-The report estimates standard hosted-runner billing by rounding each started
-hosted job up to a whole minute. A job that never received a runner counts as
-zero. A job is treated as self-hosted when it has a `self-hosted` label or a
+The report calculates **raw rounded hosted runner-minutes** by summing
+`ceil(job seconds / 60)` for each started hosted job. A job that never received
+a runner counts as zero. This raw total is not OS-multiplied usage, allowance
+consumption, an invoice, or paid overage. In GitHub's included-minute accounting,
+Windows uses ×2 and macOS ×10 relative to Linux; the analyzer does not apply
+those multipliers, larger-runner pricing, allowances, prices, or currency.
+
+A job is treated as self-hosted when it has a `self-hosted` label or a
 non-empty runner group other than `GitHub Actions`; it stays in timing tables
-but is excluded from the billed total. Public-repository hosted minutes are
+but is excluded from the raw hosted total. Public-repository hosted minutes are
 reported separately as free and are never included in that total.
 Dependabot updater jobs with event `dynamic` are shown as free. CI that runs on
 a Dependabot pull request is still normal workflow work.
 
-The estimate does not apply OS minute multipliers (Windows ×2 and macOS ×10) or
-larger-runner pricing. The report lists every runner label seen so you can apply
-those adjustments.
+The report lists every runner label seen as provenance evidence. Do not call the
+raw total “multiplied minutes” or “paid minutes”; those require billing-period,
+allowance, runner-pricing, and account data that this analyzer does not collect.
 
 An active job with no completion time is never treated as a completed zero-minute
 job. It is listed under **Incomplete jobs**, excluded from duration/minute totals,
@@ -55,7 +60,7 @@ and makes the report status explicitly incomplete.
 
 We examined 5 private repositories in one 30-day window in late 2026.
 
-- 480 workflow runs used about 10,700 billed minutes.
+- 480 workflow runs used about 10,700 raw rounded hosted runner-minutes.
 - Run counts stayed flat while a green run became 3–13× longer in four weeks.
 - About 35 % of the minutes were push-to-main runs that re-tested a tree whose
   pull request run had already passed.

@@ -199,7 +199,7 @@ class GitHubClientTests(unittest.TestCase):
                          "id": 1, "name": "test", "runner_name": "hosted",
                          "started_at": "2026-01-01T00:00:00Z",
                          "completed_at": "2026-01-01T00:01:00Z"}]
-        self.assertEqual(analyze_data(data)["billed_minutes"], 1)
+        self.assertEqual(analyze_data(data)["raw_hosted_minutes"], 1)
 
     @mock.patch("analyze.github._repositories")
     def test_rerun_attempt_uses_its_own_window_and_day(self, repositories):

@@ -36,8 +36,8 @@ def is_self_hosted(job: dict) -> bool:
     return "self-hosted" in labels
 
 
-def billed_minutes(job: dict) -> int:
-    """Hosted billing approximation: each hosted job rounds up independently."""
+def raw_rounded_minutes(job: dict) -> int:
+    """Raw hosted runner-minutes: round each hosted job independently."""
     if is_self_hosted(job):
         return 0
     return rounded_minutes(job)
@@ -168,7 +168,7 @@ def analyze_data(data: dict) -> dict:
     for index, job in enumerate(jobs):
         key = _job_key(job, index)
         repo, run_id, _attempt, _job_id = key
-        minutes = billed_minutes(job)
+        minutes = raw_rounded_minutes(job)
         runner_labels.update(str(label) for label in job.get("labels") or [])
         run = run_by_key.get((repo, run_id), {})
         if key in carried_jobs:
@@ -400,7 +400,7 @@ def analyze_data(data: dict) -> dict:
         "owner": data.get("owner", "unknown"), "days": int(data.get("days") or 0),
         "run_count": len(runs), "job_attempt_count": len(jobs),
         "incomplete_jobs": incomplete_jobs,
-        "billed_minutes": sum(run_cost.values()), "free_dynamic_minutes": free_dynamic,
+        "raw_hosted_minutes": sum(run_cost.values()), "free_dynamic_minutes": free_dynamic,
         "public_repo_minutes": free_public, "self_hosted_minutes": self_hosted,
         "larger_runner_minutes": larger_runner,
         "runner_labels": sorted(runner_labels, key=str.casefold),
@@ -436,12 +436,14 @@ def render_report(m: dict) -> str:
         "# GitHub Actions minutes report", "",
         f"Window: {m['days']} days. Owner: `{m['owner']}`.", "",
         f"Analyzed {m['run_count']} runs and {m['job_attempt_count']} job attempts. "
-        f"Estimated billed time: **{m['billed_minutes']:,} minutes**.", "",
-        "Each started job is rounded up to a whole minute. Jobs that never received a runner count as zero. "
+        f"Raw rounded hosted runner time: **{m['raw_hosted_minutes']:,} runner-minutes**.", "",
+        "This is the sum of each started hosted job rounded up to a whole minute. It is not "
+        "OS-multiplied usage, allowance consumption, an invoice, or paid overage. Jobs that never "
+        "received a runner count as zero. "
         f"Dependabot updater (`dynamic`) jobs are listed separately as free: {m['free_dynamic_minutes']:,} runner-minutes. "
         f"Free (public repository): {m['public_repo_minutes']:,} runner-minutes. "
         f"Self-hosted work is listed outside the bill: {m['self_hosted_minutes']:,} runner-minutes.", "",
-        f"Hosted work in non-default runner groups: {m['larger_runner_minutes']:,} billed minutes; "
+        f"Hosted work in non-default runner groups: {m['larger_runner_minutes']:,} raw rounded runner-minutes; "
         "larger-runner pricing is not applied.", "",
     ]
     if m["incomplete_jobs"]:
@@ -459,14 +461,14 @@ def render_report(m: dict) -> str:
         lines.extend(["Report status: complete; no active jobs were present in the saved data.", ""])
     lines.extend([
         "## Per repository", "",
-        *_table(["Repository", "Runs", "Billed minutes"], ((r["repo"], r["runs"], r["minutes"]) for r in m["per_repo"])), "",
+        *_table(["Repository", "Runs", "Raw hosted min"], ((r["repo"], r["runs"], r["minutes"]) for r in m["per_repo"])), "",
         "## Per workflow and job", "",
-        *_table(["Repository", "Workflow", "Job", "Attempts", "Billed", "Median min", "p90 min"],
+        *_table(["Repository", "Workflow", "Job", "Attempts", "Raw hosted min", "Median min", "p90 min"],
                 ((r["repo"], r["workflow"], r["job"], r["count"], r["billed"], f"{r['median']:.1f}", f"{r['p90']:.1f}") for r in m["workflow_jobs"])), "",
         "## Per trigger", "",
-        *_table(["Trigger", "Runs", "Billed minutes"], ((r["trigger"], r["runs"], r["minutes"]) for r in m["per_trigger"])), "",
+        *_table(["Trigger", "Runs", "Raw hosted min"], ((r["trigger"], r["runs"], r["minutes"]) for r in m["per_trigger"])), "",
         "## Per day", "",
-        *_table(["Day", "Billed minutes"], m["per_day"].items()), "",
+        *_table(["Day", "Raw hosted min"], m["per_day"].items()), "",
         "## Growth of green-job medians by week", "",
     ])
     growth_headers = ["Repository", "Workflow", "Job", *m["weeks"], "Last / first"]
@@ -496,12 +498,13 @@ def render_report(m: dict) -> str:
                   "This projection keeps the observed run count and replaces each repository's run cost with the median successful run cost from the latest seven days in the dataset.", ""])
     lines.extend(_table(["Repository", "Observed runs", "Current median", "Projected minutes"],
                         ((r["repo"], r["runs"], f"{r['current_median']:.1f}", r["minutes"]) for r in m["projection"])))
-    lines.extend(["", f"Projected total: **{m['projection_total']:,} minutes**.", "",
+    lines.extend(["", f"Projected total: **{m['projection_total']:,} raw rounded hosted runner-minutes**.", "",
                   "## Interpretation notes", "",
-                  "- The estimate models standard per-job minute rounding. It is not an invoice.",
-                  "- Public-repository hosted minutes are shown as free and excluded from billed totals.",
+                  "- Raw rounded hosted runner-minutes are `sum(ceil(job seconds / 60))`.",
+                  "- OS-multiplied usage, included allowances, pricing, currency, and paid overage are not calculated.",
+                  "- Public-repository hosted minutes are shown separately and excluded from the raw private-hosted total.",
                   "- A job is treated as self-hosted only when it has a `self-hosted` label. A non-default runner group without that label is treated as billed hosted work.",
-                  "- OS minute multipliers (Windows ×2 and macOS ×10) and larger-runner pricing are not applied.",
+                  "- GitHub's Windows ×2 and macOS ×10 included-minute multipliers and larger-runner pricing are not applied.",
                   "- Runner labels seen: " + (", ".join(f"`{label}`" for label in m["runner_labels"]) or "none") + ".",
                   "- Partial reruns retain earlier successful jobs. Treat attempt history as one run, not independent proof.",
                   "- Rank changes by measured minutes, then consider the coverage and security tradeoff.", ""])
