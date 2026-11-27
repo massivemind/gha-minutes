@@ -124,7 +124,7 @@
   "jobs": [
     {
       "repository_full_name": "example/project", "run_id": 1, "attempt": 1, "id": 101,
-      "name": "test", "conclusion": "success", "runner_name": "hosted",
+      "name": "test", "conclusion": "success", "runner_name": "hosted", "runner_group_name": "GitHub Actions",
       "started_at": "2026-01-01T10:00:00Z", "completed_at": "2026-01-01T10:01:01Z",
       "steps": [{"name": "suite", "conclusion": "success", "started_at": "2026-01-01T10:00:10Z", "completed_at": "2026-01-01T10:00:50Z"}]
     },
@@ -135,54 +135,54 @@
     },
     {
       "repository_full_name": "example/project", "run_id": 2, "attempt": 1, "id": 201,
-      "name": "test", "conclusion": "success", "runner_name": "hosted",
+      "name": "test", "conclusion": "success", "runner_name": "hosted", "runner_group_name": "GitHub Actions",
       "started_at": "2026-01-02T10:00:00Z", "completed_at": "2026-01-02T10:02:01Z",
       "steps": [{"name": "suite", "conclusion": "success", "started_at": "2026-01-02T10:00:05Z", "completed_at": "2026-01-02T10:02:00Z"}]
     },
     {
       "repository_full_name": "example/project", "run_id": 3, "attempt": 1, "id": 301,
-      "name": "lint", "conclusion": "failure", "runner_name": "hosted",
+      "name": "lint", "conclusion": "failure", "runner_name": "hosted", "runner_group_name": "GitHub Actions",
       "started_at": "2026-01-08T10:00:00Z", "completed_at": "2026-01-08T10:02:00Z",
       "steps": [{"name": "lint", "conclusion": "failure", "started_at": "2026-01-08T10:00:10Z", "completed_at": "2026-01-08T10:01:50Z"}]
     },
     {
       "repository_full_name": "example/project", "run_id": 3, "attempt": 1, "id": 302,
-      "name": "test", "conclusion": "success", "runner_name": "hosted",
+      "name": "test", "conclusion": "success", "runner_name": "hosted", "runner_group_name": "GitHub Actions",
       "started_at": "2026-01-08T10:00:00Z", "completed_at": "2026-01-08T10:04:00Z",
       "steps": [{"name": "suite", "conclusion": "success", "started_at": "2026-01-08T10:00:10Z", "completed_at": "2026-01-08T10:03:50Z"}]
     },
     {
       "repository_full_name": "example/project", "run_id": 4, "attempt": 1, "id": 401,
-      "name": "test", "conclusion": "success", "runner_name": "hosted",
+      "name": "test", "conclusion": "success", "runner_name": "hosted", "runner_group_name": "GitHub Actions",
       "started_at": "2026-01-09T10:00:00Z", "completed_at": "2026-01-09T10:03:00Z",
       "steps": [{"name": "suite", "conclusion": "success", "started_at": "2026-01-09T10:00:10Z", "completed_at": "2026-01-09T10:02:50Z"}]
     },
     {
       "repository_full_name": "example/project", "run_id": 5, "attempt": 1, "id": 501,
-      "name": "test", "conclusion": "success", "runner_name": "hosted",
+      "name": "test", "conclusion": "success", "runner_name": "hosted", "runner_group_name": "GitHub Actions",
       "started_at": "2026-01-03T10:00:00Z", "completed_at": "2026-01-03T10:02:00Z",
       "steps": [{"name": "suite", "conclusion": "success", "started_at": "2026-01-03T10:00:10Z", "completed_at": "2026-01-03T10:01:50Z"}]
     },
     {
       "repository_full_name": "example/project", "run_id": 6, "attempt": 1, "id": 601,
-      "name": "test", "conclusion": "success", "runner_name": "hosted",
+      "name": "test", "conclusion": "success", "runner_name": "hosted", "runner_group_name": "GitHub Actions",
       "started_at": "2026-01-12T10:00:00Z", "completed_at": "2026-01-12T10:04:00Z",
       "steps": [{"name": "suite", "conclusion": "success", "started_at": "2026-01-12T10:00:10Z", "completed_at": "2026-01-12T10:03:50Z"}]
     },
     {
       "repository_full_name": "example/project", "run_id": 7, "attempt": 1, "id": 701,
-      "name": "update", "conclusion": "success", "runner_name": "hosted",
+      "name": "update", "conclusion": "success", "runner_name": "hosted", "runner_group_name": "GitHub Actions",
       "started_at": "2026-01-13T10:00:00Z", "completed_at": "2026-01-13T10:02:10Z",
       "steps": [{"name": "update", "conclusion": "success", "started_at": "2026-01-13T10:00:10Z", "completed_at": "2026-01-13T10:02:00Z"}]
     },
     {
       "repository_full_name": "example/project", "run_id": 8, "attempt": 1, "id": 801,
-      "name": "test", "conclusion": "failure", "runner_name": "hosted",
+      "name": "test", "conclusion": "failure", "runner_name": "hosted", "runner_group_name": "GitHub Actions",
       "started_at": "2026-01-14T10:00:00Z", "completed_at": "2026-01-14T10:00:30Z", "steps": []
     },
     {
       "repository_full_name": "example/project", "run_id": 8, "attempt": 2, "id": 802,
-      "name": "test", "conclusion": "success", "runner_name": "hosted",
+      "name": "test", "conclusion": "success", "runner_name": "hosted", "runner_group_name": "GitHub Actions",
       "started_at": "2026-01-14T11:00:00Z", "completed_at": "2026-01-14T11:01:01Z",
       "steps": [{"name": "suite", "conclusion": "success", "started_at": "2026-01-14T11:00:10Z", "completed_at": "2026-01-14T11:01:00Z"}]
     },

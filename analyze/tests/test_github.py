@@ -197,6 +197,7 @@ class GitHubClientTests(unittest.TestCase):
                          "event": "push", "created_at": "2026-01-01T00:00:00Z"}]
         data["jobs"] = [{"repository_full_name": "example/project", "run_id": 1,
                          "id": 1, "name": "test", "runner_name": "hosted",
+                         "runner_group_name": "GitHub Actions",
                          "started_at": "2026-01-01T00:00:00Z",
                          "completed_at": "2026-01-01T00:01:00Z"}]
         self.assertEqual(analyze_data(data)["raw_hosted_minutes"], 1)
@@ -228,7 +229,8 @@ class GitHubClientTests(unittest.TestCase):
                 day = "2026-11-02" if attempt == 2 else "2026-10-31"
                 return [{
                     "id": 1000 + attempt, "name": "test", "conclusion": "success",
-                    "runner_name": "hosted", "started_at": f"{day}T12:00:00Z",
+                    "runner_name": "hosted", "runner_group_name": "GitHub Actions",
+                    "started_at": f"{day}T12:00:00Z",
                     "completed_at": f"{day}T12:01:01Z", "steps": [],
                 }]
 

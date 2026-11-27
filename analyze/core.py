@@ -31,14 +31,28 @@ def rounded_minutes(job: dict) -> int:
 
 
 def is_self_hosted(job: dict) -> bool:
-    """GitHub-hosted jobs never carry the self-hosted label."""
+    return runner_provenance(job) == "self-hosted"
+
+
+def runner_provenance(job: dict) -> str:
+    """Classify only explicit runner provenance; ambiguity stays unknown."""
+    if not job.get("runner_name"):
+        return "not-started"
     labels = {str(label).casefold() for label in job.get("labels") or []}
-    return "self-hosted" in labels
+    if "self-hosted" in labels:
+        return "self-hosted"
+    explicit = str(job.get("runner_provenance") or "").strip().casefold()
+    if explicit in {"standard-hosted", "larger-hosted", "self-hosted"}:
+        return explicit
+    group = str(job.get("runner_group_name") or "").strip().casefold()
+    if group == "github actions":
+        return "standard-hosted"
+    return "unknown"
 
 
 def raw_rounded_minutes(job: dict) -> int:
     """Raw hosted runner-minutes: round each hosted job independently."""
-    if is_self_hosted(job):
+    if runner_provenance(job) not in {"standard-hosted", "larger-hosted"}:
         return 0
     return rounded_minutes(job)
 
@@ -163,21 +177,39 @@ def analyze_data(data: dict) -> dict:
     free_dynamic = 0
     free_public = 0
     self_hosted = 0
-    larger_runner = 0
+    larger_hosted = 0
+    unknown_runner = 0
+    unknown_runners: list[dict] = []
     runner_labels: set[str] = set()
     for index, job in enumerate(jobs):
         key = _job_key(job, index)
         repo, run_id, _attempt, _job_id = key
-        minutes = raw_rounded_minutes(job)
+        provenance = runner_provenance(job)
+        minutes = rounded_minutes(job)
         runner_labels.update(str(label) for label in job.get("labels") or [])
         run = run_by_key.get((repo, run_id), {})
         if key in carried_jobs:
             billable_by_job[key] = 0
+        elif provenance == "not-started":
+            billable_by_job[key] = 0
+        elif provenance == "self-hosted":
+            self_hosted += minutes
+            billable_by_job[key] = 0
+        elif provenance == "unknown":
+            unknown_runner += minutes
+            unknown_runners.append({
+                "repo": repo,
+                "run_id": run_id,
+                "attempt": key[2],
+                "job": str(job.get("name") or "unknown"),
+                "runner_group": str(job.get("runner_group_name") or "not reported"),
+            })
+            billable_by_job[key] = 0
+        elif provenance == "larger-hosted":
+            larger_hosted += minutes
+            billable_by_job[key] = 0
         elif run.get("event") == "dynamic":
             free_dynamic += rounded_minutes(job)
-            billable_by_job[key] = 0
-        elif is_self_hosted(job):
-            self_hosted += rounded_minutes(job)
             billable_by_job[key] = 0
         elif visibility.get(repo) == "public":
             free_public += rounded_minutes(job)
@@ -185,9 +217,6 @@ def analyze_data(data: dict) -> dict:
         else:
             run_cost[(repo, run_id)] += minutes
             billable_by_job[key] = minutes
-            group = str(job.get("runner_group_name") or "").strip().casefold()
-            if group and group != "github actions":
-                larger_runner += minutes
 
     per_repo = collections.defaultdict(lambda: {"runs": set(), "minutes": 0})
     per_trigger = collections.defaultdict(lambda: {"runs": set(), "minutes": 0})
@@ -402,7 +431,8 @@ def analyze_data(data: dict) -> dict:
         "incomplete_jobs": incomplete_jobs,
         "raw_hosted_minutes": sum(run_cost.values()), "free_dynamic_minutes": free_dynamic,
         "public_repo_minutes": free_public, "self_hosted_minutes": self_hosted,
-        "larger_runner_minutes": larger_runner,
+        "larger_hosted_minutes": larger_hosted, "unknown_runner_minutes": unknown_runner,
+        "unknown_runners": unknown_runners,
         "runner_labels": sorted(runner_labels, key=str.casefold),
         "skipped_repositories": list(data.get("skipped_repositories") or []),
         "per_repo": [{"repo": repo, "runs": len(value["runs"]), "minutes": value["minutes"]}
@@ -443,8 +473,13 @@ def render_report(m: dict) -> str:
         f"Dependabot updater (`dynamic`) jobs are listed separately as free: {m['free_dynamic_minutes']:,} runner-minutes. "
         f"Free (public repository): {m['public_repo_minutes']:,} runner-minutes. "
         f"Self-hosted work is listed outside the bill: {m['self_hosted_minutes']:,} runner-minutes.", "",
-        f"Hosted work in non-default runner groups: {m['larger_runner_minutes']:,} raw rounded runner-minutes; "
-        "larger-runner pricing is not applied.", "",
+        f"Explicitly identified larger-hosted work: {m['larger_hosted_minutes']:,} raw rounded "
+        "runner-minutes; larger-runner pricing is not applied. "
+        f"Unknown runner provenance: {m['unknown_runner_minutes']:,} raw rounded runner-minutes, "
+        "excluded from all hosted/free totals.", "",
+        "Provenance rule: a `self-hosted` label wins; otherwise an explicit reviewed "
+        "`runner_provenance` value identifies standard/larger/self-hosted work; otherwise only the "
+        "exact `GitHub Actions` group is standard-hosted. Every other started runner is unknown.", "",
     ]
     if m["incomplete_jobs"]:
         lines.extend([
@@ -459,6 +494,15 @@ def render_report(m: dict) -> str:
         ])
     else:
         lines.extend(["Report status: complete; no active jobs were present in the saved data.", ""])
+    if m["unknown_runners"]:
+        lines.extend([
+            "## Unknown runner provenance", "",
+            *_table(
+                ["Repository", "Run", "Attempt", "Job", "Reported group"],
+                ((row["repo"], row["run_id"], row["attempt"], row["job"], row["runner_group"])
+                 for row in m["unknown_runners"]),
+            ), "",
+        ])
     lines.extend([
         "## Per repository", "",
         *_table(["Repository", "Runs", "Raw hosted min"], ((r["repo"], r["runs"], r["minutes"]) for r in m["per_repo"])), "",
@@ -503,7 +547,7 @@ def render_report(m: dict) -> str:
                   "- Raw rounded hosted runner-minutes are `sum(ceil(job seconds / 60))`.",
                   "- OS-multiplied usage, included allowances, pricing, currency, and paid overage are not calculated.",
                   "- Public-repository hosted minutes are shown separately and excluded from the raw private-hosted total.",
-                  "- A job is treated as self-hosted only when it has a `self-hosted` label. A non-default runner group without that label is treated as billed hosted work.",
+                  "- Unknown runner provenance is never silently treated as hosted, self-hosted, or free.",
                   "- GitHub's Windows ×2 and macOS ×10 included-minute multipliers and larger-runner pricing are not applied.",
                   "- Runner labels seen: " + (", ".join(f"`{label}`" for label in m["runner_labels"]) or "none") + ".",
                   "- Partial reruns retain earlier successful jobs. Treat attempt history as one run, not independent proof.",

@@ -41,10 +41,17 @@ consumption, an invoice, or paid overage. In GitHub's included-minute accounting
 Windows uses ×2 and macOS ×10 relative to Linux; the analyzer does not apply
 those multipliers, larger-runner pricing, allowances, prices, or currency.
 
-A job is treated as self-hosted when it has a `self-hosted` label or a
-non-empty runner group other than `GitHub Actions`; it stays in timing tables
-but is excluded from the raw hosted total. Public-repository hosted minutes are
-reported separately as free and are never included in that total.
+A started job's runner provenance is classified by this fail-closed rule:
+
+1. A `self-hosted` label means self-hosted.
+2. An optional, reviewed saved-data field `runner_provenance` may explicitly say
+   `standard-hosted`, `larger-hosted`, or `self-hosted`.
+3. Otherwise, only the exact runner group `GitHub Actions` means standard-hosted.
+4. Every other or missing runner group is **unknown**.
+
+Standard-hosted work in public repositories is reported separately as free.
+Larger-hosted, self-hosted, and unknown work have separate totals. Unknown work
+is listed by job and is never silently put in a hosted, self-hosted, or free bucket.
 Dependabot updater jobs with event `dynamic` are shown as free. CI that runs on
 a Dependabot pull request is still normal workflow work.
 

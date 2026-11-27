@@ -51,7 +51,7 @@ class CoreTests(unittest.TestCase):
         self.assertIn("excluded from every duration and minute total", report)
         self.assertIn("still-running", report)
 
-    def test_only_self_hosted_label_classifies_self_hosted_work(self):
+    def test_only_explicit_evidence_classifies_runner_provenance(self):
         timing = {
             "runner_name": "runner", "started_at": "2026-01-01T00:00:00Z",
             "completed_at": "2026-01-01T00:01:01Z",
@@ -61,7 +61,7 @@ class CoreTests(unittest.TestCase):
         }), 2)
         self.assertEqual(raw_rounded_minutes({
             **timing, "runner_group_name": "Private runners", "labels": ["linux"],
-        }), 2)
+        }), 0)
         self.assertEqual(raw_rounded_minutes({
             **timing, "runner_group_name": "GitHub Actions", "labels": ["self-hosted", "linux"],
         }), 0)
@@ -75,9 +75,9 @@ class CoreTests(unittest.TestCase):
                       "id": 1, "name": "larger", "runner_group_name": "Private runners",
                       "labels": ["linux"]}],
         })
-        self.assertEqual(metrics["raw_hosted_minutes"], 2)
-        self.assertEqual(metrics["larger_runner_minutes"], 2)
-        self.assertIn("non-default runner groups", render_report(metrics))
+        self.assertEqual(metrics["raw_hosted_minutes"], 0)
+        self.assertEqual(metrics["unknown_runner_minutes"], 2)
+        self.assertIn("Unknown runner provenance", render_report(metrics))
         self.assertIn("pricing is not applied", render_report(metrics))
 
     def test_totals_and_free_dynamic_jobs(self):
