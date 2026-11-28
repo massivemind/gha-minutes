@@ -412,7 +412,10 @@ def collect(
                         job["run_id"] = int(run["id"])
                         job["attempt"] = attempt
                         job["carried_from_earlier_attempt"] = carried
-                        job["attempt_timestamps_missing"] = attempt_timestamps_missing
+                        job["attempt_timestamps_missing"] = (
+                            attempt_timestamps_missing and not carried
+                            and job_start is None and job_end is None
+                        )
                         job["attempt_started_at"] = (
                             job_start.isoformat().replace("+00:00", "Z")
                             if job_start else None

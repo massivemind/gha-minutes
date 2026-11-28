@@ -170,9 +170,11 @@ def analyze_data(data: dict) -> dict:
             "job": str(job.get("name") or "unknown"),
             "started_at": str(job.get("started_at") or "not started"),
         }
-        for job in jobs
-        if job.get("attempt_timestamps_missing") is True
-        or (job.get("completed_at") is None and job.get("conclusion") is None)
+        for index, job in enumerate(jobs)
+        if (
+            job.get("attempt_timestamps_missing") is True
+            and _job_key(job, index) not in carried_jobs
+        ) or (job.get("completed_at") is None and job.get("conclusion") is None)
     ]
 
     billable_by_job: dict[tuple[str, int, int, int], int] = {}

@@ -63,6 +63,8 @@ An active job with no completion time is never treated as a completed zero-minut
 job. It is listed under **Incomplete jobs**, excluded from duration/minute totals,
 and makes the report status explicitly incomplete. An attempt whose jobs all lack
 timestamps is retained and reported the same way instead of being dropped.
+In a partial rerun, that incomplete status applies only to the untimed rerun job;
+a carried job with its own completion time is not relabelled as active.
 
 ## Anonymous case study
 

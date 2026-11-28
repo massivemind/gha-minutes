@@ -365,6 +365,69 @@ class GitHubClientTests(unittest.TestCase):
         self.assertEqual(metrics["per_day"], {"2026-11-02": 61})
 
     @mock.patch("analyze.github._repositories")
+    def test_untimed_rerun_flags_only_untimed_job_incomplete(self, repositories):
+        repositories.return_value = [{
+            "full_name": "example/project", "default_branch": "main",
+            "visibility": "private",
+        }]
+
+        def job(job_id, name, start, end, conclusion="success", runner="hosted"):
+            return {
+                "id": job_id, "name": name, "conclusion": conclusion,
+                "runner_name": runner,
+                "runner_group_name": "GitHub Actions" if runner else None,
+                "labels": ["ubuntu-latest"] if runner else [],
+                "started_at": start, "completed_at": end, "steps": [],
+            }
+
+        lint = job(
+            11, "lint", "2026-10-31T12:00:00Z", "2026-10-31T12:02:00Z"
+        )
+
+        class UntimedRerunClient:
+            def counted_total(self, path, key):
+                return 1
+
+            def paginate_counted(self, path, key):
+                if key != "jobs":
+                    return ([{
+                        "id": 42, "name": "CI", "event": "push",
+                        "conclusion": None, "run_attempt": 2,
+                        "created_at": "2026-10-31T12:00:00Z",
+                        "run_started_at": "2026-11-02T09:00:00Z",
+                        "updated_at": "2026-11-02T09:00:00Z",
+                        "head_branch": "main",
+                    }], 1)
+                if "/attempts/1/" in path:
+                    return ([
+                        lint,
+                        job(
+                            12, "test", "2026-10-31T12:00:00Z",
+                            "2026-10-31T12:30:00Z", "failure",
+                        ),
+                    ], 2)
+                return ([
+                    lint,
+                    job(22, "test", None, None, conclusion=None, runner=None),
+                ], 2)
+
+        data = github.collect(
+            UntimedRerunClient(), "example", 2,
+            now=dt.datetime(2026, 11, 3, tzinfo=dt.timezone.utc),
+        )
+        self.assertEqual(data["runs"][0]["included_attempts"], [2])
+        self.assertEqual(
+            {job["name"]: job["attempt_timestamps_missing"] for job in data["jobs"]},
+            {"lint": False, "test": True},
+        )
+        metrics = analyze_data(data)
+        self.assertEqual(
+            [(row["job"], row["attempt"]) for row in metrics["incomplete_jobs"]],
+            [("test", 2)],
+        )
+        self.assertEqual(metrics["raw_hosted_minutes"], 0)
+
+    @mock.patch("analyze.github._repositories")
     def test_timestamp_less_attempt_is_retained_as_incomplete(self, repositories):
         repositories.return_value = [{
             "full_name": "example/project", "default_branch": "main",
