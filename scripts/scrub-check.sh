@@ -17,7 +17,11 @@ commits_file=$(mktemp "$work_dir/gha-minutes-scrub-commits.XXXXXX") || {
   rm -f "$hits_file" "$objects_file"
   exit 2
 }
-trap 'rm -f "$hits_file" "$objects_file" "$commits_file"' EXIT
+tree_file=$(mktemp "$work_dir/gha-minutes-scrub-tree.XXXXXX") || {
+  rm -f "$hits_file" "$objects_file" "$commits_file"
+  exit 2
+}
+trap 'rm -f "$hits_file" "$objects_file" "$commits_file" "$tree_file"' EXIT
 
 invalid=0
 rule_number=0
@@ -64,15 +68,15 @@ record_object_lines() {
 }
 
 record_tree_lines() {
-  local label=$1 pattern=$2 commit=$3 rule=$4 line
-  while IFS= read -r line; do
-    printf '%s:%s (rule %s)\n' "$label" "$line" "$rule" >> "$hits_file"
-  done < <(
-    git ls-tree -rz --name-only "$commit" |
-      LC_ALL="$match_locale" grep -nEaiz -- "$pattern" 2>/dev/null |
-      cut -z -d: -f1 |
-      tr '\0' '\n'
-  )
+  local label=$1 pattern=$2 commit=$3 rule=$4 entry entry_number=0
+  git ls-tree -rz --name-only "$commit" > "$tree_file" || exit 2
+  while IFS= read -r -d '' entry; do
+    entry_number=$((entry_number + 1))
+    if LC_ALL="$match_locale" grep -aEiq -- "$pattern" <<< "$entry" 2>/dev/null; then
+      printf '%s:%s (rule %s)\n' \
+        "$label" "$entry_number" "$rule" >> "$hits_file"
+    fi
+  done < "$tree_file"
 }
 
 git rev-list --objects --all > "$objects_file" || exit 2

@@ -11,6 +11,59 @@ SCRUB = ROOT / "scripts" / "scrub-check.sh"
 
 
 class ScrubCheckTests(unittest.TestCase):
+    def test_scrubber_tree_scan_does_not_require_cut_z(self):
+        historical_name = "fixture-portable-tree-name.txt"
+        real_cut = shutil.which("cut")
+        self.assertIsNotNone(real_cut)
+        with tempfile.TemporaryDirectory() as directory:
+            repo = pathlib.Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(
+                ["git", "config", "core.hooksPath", "/dev/null"],
+                cwd=repo, check=True,
+            )
+            subprocess.run(
+                ["git", "config", "user.name", "Fixture"], cwd=repo, check=True
+            )
+            subprocess.run(
+                ["git", "config", "user.email", "fixture@example.invalid"],
+                cwd=repo, check=True,
+            )
+            (repo / historical_name).write_text("clean content\n", encoding="utf-8")
+            subprocess.run(["git", "add", historical_name], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "fixture base"], cwd=repo, check=True)
+            subprocess.run(
+                ["git", "mv", historical_name, "clean-name.txt"], cwd=repo, check=True
+            )
+            subprocess.run(["git", "commit", "-qm", "rename fixture"], cwd=repo, check=True)
+            denylist = repo / "denylist"
+            denylist.write_text("fixture-portable-tree-name\n", encoding="utf-8")
+            fixture_bin = repo / "bin"
+            fixture_bin.mkdir()
+            cut_stub = fixture_bin / "cut"
+            cut_stub.write_text(
+                "#!/usr/bin/env bash\n"
+                "for argument in \"$@\"; do\n"
+                "  [[ \"$argument\" == -z ]] && exit 2\n"
+                "done\n"
+                f'exec "{real_cut}" "$@"\n',
+                encoding="utf-8",
+            )
+            cut_stub.chmod(0o755)
+            env = {**os.environ, "PATH": f"{fixture_bin}:{os.environ['PATH']}"}
+
+            result = subprocess.run(
+                ["bash", str(SCRUB), str(denylist)], cwd=repo, env=env,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                timeout=30, check=False,
+            )
+            combined = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 1)
+            self.assertRegex(
+                combined, r"history tree [0-9a-f]+:[0-9]+ \(rule 1\)"
+            )
+            self.assertNotIn(historical_name, combined)
+
     def test_scrubber_suppresses_matching_tracked_and_blob_file_names(self):
         matching_name = "notes-acme-holding.txt"
         with tempfile.TemporaryDirectory() as directory:
@@ -238,7 +291,8 @@ class ScrubCheckTests(unittest.TestCase):
             denylist.write_text("acme-holding\n\\bacmeword\\b\n", encoding="utf-8")
 
             mawk = shutil.which("mawk")
-            self.assertIsNotNone(mawk)
+            if mawk is None:
+                self.skipTest("mawk is not installed")
             fixture_bin = repo / "bin"
             fixture_bin.mkdir()
             os.symlink(mawk, fixture_bin / "awk")

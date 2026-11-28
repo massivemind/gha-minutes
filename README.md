@@ -190,9 +190,10 @@ release. It scans current tracked content without following worktree symlinks an
 every reachable historical blob, commit, tag, and tree entry name. On a match it
 emits only the object/path, line or tree-entry number, and denylist rule number;
 the matched value is suppressed. A file name that matches a rule is replaced by
-`<name suppressed>` in tracked-file and historical-blob labels. Matching uses an
-installed UTF-8 locale that demonstrates Unicode case folding when one is
-available. Without such a locale, matching falls back to the `C` locale, so
+`<name suppressed>` in tracked-file and historical-blob labels. The historical
+tree-name scan reads NUL-delimited names without requiring GNU `cut -z`. Matching
+uses an installed UTF-8 locale that demonstrates Unicode case folding when one
+is available. Without such a locale, matching falls back to the `C` locale, so
 non-ASCII upper/lowercase equivalents may not be detected.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution rules. The project is
