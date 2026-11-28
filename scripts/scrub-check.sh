@@ -91,7 +91,11 @@ while IFS= read -r pattern || [[ -n "$pattern" ]]; do
   fi
 
   while IFS= read -r -d '' tracked; do
-    printf -v tracked_label 'tracked %q' "$tracked"
+    if LC_ALL="$match_locale" grep -aEiq -- "$pattern" <<< "$tracked" 2>/dev/null; then
+      tracked_label='tracked <name suppressed>'
+    else
+      printf -v tracked_label 'tracked %q' "$tracked"
+    fi
     if [[ -L "$tracked" ]]; then
       link_target=$(readlink -- "$tracked") || exit 2
       record_text_lines "$tracked_label" "$pattern" "$link_target" "$rule_number"
@@ -107,7 +111,12 @@ while IFS= read -r pattern || [[ -n "$pattern" ]]; do
     type=$(git cat-file -t "$object" 2>/dev/null) || exit 2
     case "$type" in
       blob)
-        printf -v path_label '%q' "${path:-unknown-path}"
+        if [[ -n "$path" ]] &&
+            LC_ALL="$match_locale" grep -aEiq -- "$pattern" <<< "$path" 2>/dev/null; then
+          path_label='<name suppressed>'
+        else
+          printf -v path_label '%q' "${path:-unknown-path}"
+        fi
         record_object_lines "history blob $object:$path_label" "$pattern" \
           "$object" "$type" "$rule_number"
         ;;

@@ -11,6 +11,44 @@ SCRUB = ROOT / "scripts" / "scrub-check.sh"
 
 
 class ScrubCheckTests(unittest.TestCase):
+    def test_scrubber_suppresses_matching_tracked_and_blob_file_names(self):
+        matching_name = "notes-acme-holding.txt"
+        with tempfile.TemporaryDirectory() as directory:
+            repo = pathlib.Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(
+                ["git", "config", "core.hooksPath", "/dev/null"],
+                cwd=repo, check=True,
+            )
+            subprocess.run(
+                ["git", "config", "user.name", "Fixture"], cwd=repo, check=True
+            )
+            subprocess.run(
+                ["git", "config", "user.email", "fixture@example.invalid"],
+                cwd=repo, check=True,
+            )
+            (repo / matching_name).write_text(
+                "Contact ACME-Holding today\n", encoding="utf-8"
+            )
+            subprocess.run(["git", "add", matching_name], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
+            denylist = repo / "denylist"
+            denylist.write_text("acme-holding\n", encoding="utf-8")
+
+            result = subprocess.run(
+                ["bash", str(SCRUB), str(denylist)], cwd=repo,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                timeout=30, check=False,
+            )
+            combined = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("tracked <name suppressed>:1 (rule 1)", combined)
+            self.assertRegex(
+                combined,
+                r"history blob [0-9a-f]+:<name suppressed>:1 \(rule 1\)",
+            )
+            self.assertNotIn(matching_name, combined)
+
     def test_scrubber_uses_available_utf8_locale_for_non_ascii_casefold(self):
         locale_result = subprocess.run(
             ["locale", "-a"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
