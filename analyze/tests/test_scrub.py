@@ -11,6 +11,59 @@ SCRUB = ROOT / "scripts" / "scrub-check.sh"
 
 
 class ScrubCheckTests(unittest.TestCase):
+    def test_scrubber_uses_available_utf8_locale_for_non_ascii_casefold(self):
+        locale_result = subprocess.run(
+            ["locale", "-a"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, timeout=10, check=False,
+        )
+        casefold_locale = None
+        for candidate in locale_result.stdout.splitlines():
+            if "utf8" not in candidate.lower() and "utf-8" not in candidate.lower():
+                continue
+            probe_env = {**os.environ, "LC_ALL": candidate}
+            probe = subprocess.run(
+                ["grep", "-Eqi", "--", "müller"], input="MÜLLER\n",
+                env=probe_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, timeout=10, check=False,
+            )
+            if probe.returncode == 0:
+                casefold_locale = candidate
+                break
+        if casefold_locale is None:
+            self.skipTest("no installed UTF-8 locale provides Unicode case folding")
+
+        with tempfile.TemporaryDirectory() as directory:
+            repo = pathlib.Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(
+                ["git", "config", "core.hooksPath", "/dev/null"],
+                cwd=repo, check=True,
+            )
+            subprocess.run(
+                ["git", "config", "user.name", "Fixture"], cwd=repo, check=True
+            )
+            subprocess.run(
+                ["git", "config", "user.email", "fixture@example.invalid"],
+                cwd=repo, check=True,
+            )
+            (repo / "letter.txt").write_text(
+                "Briefkopf MÜLLER-TREUHAND AG\n", encoding="utf-8"
+            )
+            subprocess.run(["git", "add", "letter.txt"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
+            denylist = repo / "denylist"
+            denylist.write_text("müller-treuhand\n", encoding="utf-8")
+
+            result = subprocess.run(
+                ["bash", str(SCRUB), str(denylist)], cwd=repo,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                timeout=30, check=False,
+            )
+            combined = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("tracked letter.txt:1 (rule 1)", combined)
+            self.assertNotIn("MÜLLER-TREUHAND", combined)
+
     def test_scrubber_rejects_nul_bearing_tracked_content(self):
         with tempfile.TemporaryDirectory() as directory:
             repo = pathlib.Path(directory)

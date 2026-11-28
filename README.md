@@ -189,7 +189,10 @@ the current Python on `ubuntu-latest`. Maintainers can run
 release. It scans current tracked content without following worktree symlinks and
 every reachable historical blob, commit, tag, and tree entry name. On a match it
 emits only the object/path, line or tree-entry number, and denylist rule number;
-the matched value is suppressed.
+the matched value is suppressed. Matching uses an installed UTF-8 locale that
+demonstrates Unicode case folding when one is available. Without such a locale,
+matching falls back to the `C` locale, so non-ASCII upper/lowercase equivalents
+may not be detected.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution rules. The project is
 licensed under the [MIT License](LICENSE).

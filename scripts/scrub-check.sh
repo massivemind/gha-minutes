@@ -21,13 +21,25 @@ trap 'rm -f "$hits_file" "$objects_file" "$commits_file"' EXIT
 
 invalid=0
 rule_number=0
+match_locale=C
+
+while IFS= read -r candidate_locale; do
+  case "$candidate_locale" in
+    *[Uu][Tt][Ff]8*|*[Uu][Tt][Ff]-8*)
+      if LC_ALL="$candidate_locale" grep -Eqi -- 'ä' <<< 'Ä' 2>/dev/null; then
+        match_locale=$candidate_locale
+        break
+      fi
+      ;;
+  esac
+done < <(locale -a 2>/dev/null)
 
 record_file_lines() {
   local label=$1 pattern=$2 path=$3 rule=$4 line
   while IFS= read -r line; do
     printf '%s:%s (rule %s)\n' "$label" "$line" "$rule" >> "$hits_file"
   done < <(
-    LC_ALL=C grep -nEai -- "$pattern" "$path" 2>/dev/null | cut -d: -f1
+    LC_ALL="$match_locale" grep -nEai -- "$pattern" "$path" 2>/dev/null | cut -d: -f1
   )
 }
 
@@ -36,7 +48,7 @@ record_text_lines() {
   while IFS= read -r line; do
     printf '%s:%s (rule %s)\n' "$label" "$line" "$rule" >> "$hits_file"
   done < <(
-    LC_ALL=C grep -nEai -- "$pattern" <<< "$text" 2>/dev/null | cut -d: -f1
+    LC_ALL="$match_locale" grep -nEai -- "$pattern" <<< "$text" 2>/dev/null | cut -d: -f1
   )
 }
 
@@ -46,7 +58,7 @@ record_object_lines() {
     printf '%s:%s (rule %s)\n' "$label" "$line" "$rule" >> "$hits_file"
   done < <(
     git cat-file "$type" "$object" |
-      LC_ALL=C grep -nEai -- "$pattern" 2>/dev/null |
+      LC_ALL="$match_locale" grep -nEai -- "$pattern" 2>/dev/null |
       cut -d: -f1
   )
 }
@@ -57,7 +69,7 @@ record_tree_lines() {
     printf '%s:%s (rule %s)\n' "$label" "$line" "$rule" >> "$hits_file"
   done < <(
     git ls-tree -rz --name-only "$commit" |
-      LC_ALL=C grep -nEaiz -- "$pattern" 2>/dev/null |
+      LC_ALL="$match_locale" grep -nEaiz -- "$pattern" 2>/dev/null |
       cut -z -d: -f1 |
       tr '\0' '\n'
   )
@@ -70,7 +82,7 @@ while IFS= read -r pattern || [[ -n "$pattern" ]]; do
   [[ -z "$pattern" ]] && continue
   rule_number=$((rule_number + 1))
 
-  LC_ALL=C grep -Ei -- "$pattern" </dev/null >/dev/null 2>&1
+  LC_ALL="$match_locale" grep -Ei -- "$pattern" </dev/null >/dev/null 2>&1
   pattern_status=$?
   if [[ $pattern_status -gt 1 ]]; then
     printf 'invalid expression (rule %s)\n' "$rule_number" >> "$hits_file"
