@@ -10,7 +10,7 @@ workflow.
 
 ## Five-minute quick start
 
-You need Python 3 and a GitHub token with read-only access to the repositories
+You need Python 3.7 or newer and a GitHub token with read-only access to the repositories
 you want to inspect. The analyzer reads `GH_TOKEN`, then `GITHUB_TOKEN`, then
 tries `gh auth token`. It does not print the token or response headers.
 
@@ -34,24 +34,43 @@ analyzer again from saved data without using the network:
 python3 -m analyze --from-dir gha-minutes-data --output report-again.md
 ```
 
-The report estimates standard hosted-runner billing by rounding each started
-hosted job up to a whole minute. A job that never received a runner counts as
-zero. A job is treated as self-hosted when it has a `self-hosted` label or a
-non-empty runner group other than `GitHub Actions`; it stays in timing tables
-but is excluded from the billed total. Public-repository hosted minutes are
-reported separately as free and are never included in that total.
+The report calculates **raw rounded hosted runner-minutes** by summing
+`ceil(job seconds / 60)` for each started hosted job. A job that never received
+a runner counts as zero. This raw total is not OS-multiplied usage, allowance
+consumption, an invoice, or paid overage. In GitHub's included-minute accounting,
+Windows uses ×2 and macOS ×10 relative to Linux; the analyzer does not apply
+those multipliers, larger-runner pricing, allowances, prices, or currency.
+
+A started job's runner provenance is classified by this fail-closed rule:
+
+1. A `self-hosted` label means self-hosted.
+2. An optional, reviewed saved-data field `runner_provenance` may explicitly say
+   `standard-hosted`, `larger-hosted`, or `self-hosted`.
+3. Otherwise, only the exact runner group `GitHub Actions` means standard-hosted.
+4. Every other or missing runner group is **unknown**.
+
+Standard-hosted work in public repositories is reported separately as free.
+Larger-hosted, self-hosted, and unknown work have separate totals. Unknown work
+is listed by job and is never silently put in a hosted, self-hosted, or free bucket.
 Dependabot updater jobs with event `dynamic` are shown as free. CI that runs on
 a Dependabot pull request is still normal workflow work.
 
-The estimate does not apply OS minute multipliers (Windows ×2 and macOS ×10) or
-larger-runner pricing. The report lists every runner label seen so you can apply
-those adjustments.
+The report lists every runner label seen as provenance evidence. Do not call the
+raw total “multiplied minutes” or “paid minutes”; those require billing-period,
+allowance, runner-pricing, and account data that this analyzer does not collect.
+
+An active job with no completion time is never treated as a completed zero-minute
+job. It is listed under **Incomplete jobs**, excluded from duration/minute totals,
+and makes the report status explicitly incomplete. An attempt whose jobs all lack
+timestamps is retained and reported the same way instead of being dropped.
+In a partial rerun, that incomplete status applies only to the untimed rerun job;
+a carried job with its own completion time is not relabelled as active.
 
 ## Anonymous case study
 
 We examined 5 private repositories in one 30-day window in late 2026.
 
-- 480 workflow runs used about 10,700 billed minutes.
+- 480 workflow runs used about 10,700 raw rounded hosted runner-minutes.
 - Run counts stayed flat while a green run became 3–13× longer in four weeks.
 - About 35 % of the minutes were push-to-main runs that re-tested a tree whose
   pull request run had already passed.
@@ -70,10 +89,10 @@ Savings overlap. Do not add the rows together.
 | Reuse a verified PR result for an identical merged tree | The duplicate-main share; 35% in the case study | A false proof can skip required testing; push-only work still needs to run | Whether an identical-tree PR verdict may stand for the main verdict |
 | Run expensive steps only for relevant paths, plus a weekly full run | Workload-dependent; often most of a large mixed job | A cross-area regression may be found by the weekly run instead of the PR | Which paths select each suite and how much delay is acceptable |
 | Profile and shorten the slow suite locally | Proportional to the measured speedup | Parallel tests can expose order dependence and shared-state bugs | Whether to change test isolation, scale cases, or schedule |
-| Cancel siblings after one heavy job fails | The measured tail after first failure, minus a small canceller job | A second independent failure may wait for the next round | Whether faster feedback is worth seeing one failure at a time |
+| Cancel siblings after one heavy job fails | An upper bound: `ceil(full) - ceil(elapsed)` per sibling, minus at least one rounded canceller minute; latency reduces it further | A second independent failure may wait for the next round | Whether faster feedback is worth seeing one failure at a time |
 | Batch review fixes into one push | The cost of superseded PR runs | Larger local batches need a reliable local gate | Which local evidence is required before a push |
 | Move slow nightly fixtures to weekly and on-change | Most unchanged nightly fixture runs | An unrelated regression can wait up to a week | Whether the fixture suite is a merge gate or a periodic safety net |
-| Defer automated dependency PR testing to an integration batch | The dependency-PR share, less marker jobs | Security and compatibility feedback is delayed | Maximum acceptable delay and who batches updates |
+| Defer non-required dependency-PR work to an integration batch | The non-required dependency-PR share, less marker jobs | Extra security and compatibility feedback is delayed; required checks still run | Maximum acceptable delay and who batches updates |
 | Set a timeout on every job | Rare until it matters; caps the worst case | A valid slow run can be stopped | The longest legitimate duration plus a safe margin |
 
 For a slow pytest suite, profile locally with `pytest --durations=100` before
@@ -83,11 +102,15 @@ can make a fast run invalid.
 
 ## Copy-paste patterns
 
-- [Per-heavy-job cancellation](snippets/cancel-on-failure.yml) gives only the
-  tiny canceller job `actions: write`. It does not check out code.
+- [Decisive-failure whole-run cancellation](snippets/cancel-on-failure.yml)
+  gives only the tiny canceller job `actions: write` and does not check out
+  code. The API cancels the entire workflow run, so use this only when every
+  unfinished job is disposable; isolate unrelated required checks elsewhere.
 - [Dependabot author guard and marker](snippets/dependabot-marker.yml) checks
-  `github.event.pull_request.user.login`, not `github.actor`. The marker is
-  visible, but it is not a merge gate.
+  `github.event.pull_request.user.login`, not `github.actor`. The required job
+  always runs, including for Dependabot, and the marker waits for that job to
+  succeed before saying it ran. The marker may explain deferral of additional
+  non-required work, but it is not a merge gate.
 - [Path-scoped expensive steps](snippets/path-scoped-required-job.yml) keeps a
   required job present. Its classifier selects all expensive work when a
   workflow file, lockfile, unknown path, or diff error is seen. A weekly run
@@ -129,11 +152,23 @@ work.
 ## Analyzer details
 
 The analyzer uses only the Python standard library. It follows REST pagination,
-splits workflow-run queries into day ranges (and smaller ranges when necessary),
-checks each range against `total_count`, backs off on rate limits, and fetches
-every job attempt. A repository that returns HTTP 401, 403, or 404 is skipped,
+splits capped workflow-run queries into smaller ranges, checks each range against
+`total_count`, backs off on rate limits, and discovers older runs updated by a
+rerun by listing from 30 days before the report window. It selects each attempt by
+that attempt's own job start/completion interval,
+excluding jobs copied from earlier attempts, and dates each job's minutes by that
+job's own start time rather than the original run's creation time.
+Every attempt's job pages must match `total_count` by both row count and unique job
+IDs; response header names are normalized before following `Link` pagination.
+A REST redirect is followed only when it remains on the exact same HTTPS origin
+(scheme, hostname, and normalized port). Cross-origin redirects and HTTPS
+downgrades are rejected before authorization can be sent to the destination.
+A repository that returns HTTP 401, 403, or 404 is skipped,
 named on one error line, and listed in the report. Saved data lives in one
-`dataset.json` file so tests and reviews can stay offline.
+`dataset.json` file so tests and reviews can stay offline. A newly created save
+directory is forced to `0700`; an existing directory keeps its mode and is named
+on stderr. Datasets and generated reports are atomically written `0600`, independent
+of the caller's umask.
 
 GitHub's workflow-run response does not safely expose the historical
 `refs/pull/N/merge` tree. The report shows PR-head content matches as candidates
@@ -149,10 +184,19 @@ python3 -m unittest discover -s analyze/tests
 ```
 
 The implementation is in [analyze](analyze), with offline fixtures in
-[analyze/tests](analyze/tests). The repository's own read-only test workflow is
-[test.yml](.github/workflows/test.yml). Maintainers can run
+[analyze/tests](analyze/tests). The repository's own read-only
+[test workflow](.github/workflows/test.yml) runs Python 3.7 on Ubuntu 22.04 and
+the current Python on `ubuntu-latest`. Maintainers can run
 [scrub-check.sh](scripts/scrub-check.sh) with a private denylist before a public
-release.
+release. It scans current tracked content without following worktree symlinks and
+every reachable historical blob, commit, tag, and tree entry name. On a match it
+emits only the object/path, line or tree-entry number, and denylist rule number;
+the matched value is suppressed. A file name that matches a rule is replaced by
+`<name suppressed>` in tracked-file and historical-blob labels. The historical
+tree-name scan reads NUL-delimited names without requiring GNU `cut -z`. Matching
+uses an installed UTF-8 locale that demonstrates Unicode case folding when one
+is available. Without such a locale, matching falls back to the `C` locale, so
+non-ASCII upper/lowercase equivalents may not be detected.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution rules. The project is
 licensed under the [MIT License](LICENSE).

@@ -20,19 +20,19 @@
   "jobs": [
     {
       "repository_full_name": "example/project", "run_id": 42, "attempt": 1, "id": 1001,
-      "name": "lint", "conclusion": "success", "runner_name": "hosted",
+      "name": "lint", "conclusion": "success", "runner_name": "hosted", "runner_group_name": "GitHub Actions",
       "started_at": "2026-01-01T10:00:00Z", "completed_at": "2026-01-01T10:02:00Z",
       "steps": []
     },
     {
       "repository_full_name": "example/project", "run_id": 42, "attempt": 2, "id": 2001,
-      "name": "lint", "conclusion": "success", "runner_name": "hosted",
+      "name": "lint", "conclusion": "success", "runner_name": "hosted", "runner_group_name": "GitHub Actions",
       "started_at": "2026-01-01T10:00:00Z", "completed_at": "2026-01-01T10:02:00Z",
       "steps": []
     },
     {
       "repository_full_name": "example/project", "run_id": 42, "attempt": 2, "id": 2002,
-      "name": "test", "conclusion": "success", "runner_name": "hosted",
+      "name": "test", "conclusion": "success", "runner_name": "hosted", "runner_group_name": "GitHub Actions",
       "started_at": "2026-01-01T11:00:00Z", "completed_at": "2026-01-01T11:02:00Z",
       "steps": []
     }

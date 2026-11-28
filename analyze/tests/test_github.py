@@ -2,6 +2,7 @@ import io
 import datetime as dt
 import unittest
 import urllib.error
+import urllib.request
 from unittest import mock
 
 from analyze import github
@@ -34,6 +35,30 @@ class GitHubClientTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "cross-origin"):
             client.paginate("/items?page=1")
 
+    def test_counted_pagination_asserts_total_unique_ids_and_normalizes_headers(self):
+        client = GitHubClient("not-a-real-token")
+        client._request = lambda url: ({
+            "total_count": 101,
+            "jobs": [{"id": number} for number in range(100)],
+        }, {})
+        with self.assertRaisesRegex(RuntimeError, "fetched 100 of 101"):
+            client.paginate_counted("/jobs", key="jobs")
+
+        pages = iter([
+            ({"total_count": 2, "jobs": [{"id": 1}]},
+             {"link": f'<{API}/jobs?page=2>; rel="next"'}),
+            ({"total_count": 2, "jobs": [{"id": 2}]}, {}),
+        ])
+        client._request = lambda url: next(pages)
+        self.assertEqual(client.paginate_counted("/jobs?page=1", key="jobs"),
+                         ([{"id": 1}, {"id": 2}], 2))
+
+        client._request = lambda url: ({
+            "total_count": 2, "jobs": [{"id": 7}, {"id": 7}],
+        }, {})
+        with self.assertRaisesRegex(RuntimeError, "1 unique ids of 2"):
+            client.paginate_counted("/jobs", key="jobs")
+
     def test_rate_limit_uses_retry_after_without_printing_headers(self):
         delays = []
         client = GitHubClient("not-a-real-token", sleep=delays.append)
@@ -42,7 +67,7 @@ class GitHubClientTests(unittest.TestCase):
         )
         response = io.BytesIO(b'{"ok": true}')
         response.headers = {}
-        with mock.patch("urllib.request.urlopen", side_effect=[limited, response]):
+        with mock.patch.object(client._opener, "open", side_effect=[limited, response]):
             self.assertEqual(client.get("/item"), {"ok": True})
         self.assertEqual(delays, [2])
 
@@ -53,7 +78,7 @@ class GitHubClientTests(unittest.TestCase):
             f"{API}/item", 403, "rate limited",
             {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "120"}, None,
         )
-        with mock.patch("urllib.request.urlopen", side_effect=[limited] * 4):
+        with mock.patch.object(client._opener, "open", side_effect=[limited] * 4):
             with self.assertRaisesRegex(github.RateLimitExhausted, "reset") as raised:
                 client.get("/item")
         self.assertEqual(raised.exception.reset_at, 120)
@@ -65,7 +90,7 @@ class GitHubClientTests(unittest.TestCase):
         limited = urllib.error.HTTPError(
             f"{API}/item", 403, "secondary rate limited", {"Retry-After": "2"}, None,
         )
-        with mock.patch("urllib.request.urlopen", side_effect=[limited] * 4):
+        with mock.patch.object(client._opener, "open", side_effect=[limited] * 4):
             with self.assertRaises(github.RateLimitExhausted):
                 client.get("/item")
         self.assertEqual(delays, [2, 2, 2])
@@ -80,10 +105,38 @@ class GitHubClientTests(unittest.TestCase):
             )
             for _ in range(4)
         ]
-        with mock.patch("urllib.request.urlopen", side_effect=limited):
+        with mock.patch.object(client._opener, "open", side_effect=limited):
             with self.assertRaises(github.RateLimitExhausted):
                 client.get("/item")
         self.assertEqual(delays, [1, 1, 1])
+
+    def test_redirects_are_same_origin_https_only_and_keep_auth_local(self):
+        handler_class = getattr(github, "SameOriginHTTPSRedirect",
+                                urllib.request.HTTPRedirectHandler)
+        unsafe_redirect = getattr(github, "UnsafeRedirect", RuntimeError)
+        handler = handler_class()
+        request = urllib.request.Request(
+            f"{API}/repos/example/project",
+            headers={"Authorization": "Bearer fixture-value"},
+        )
+        redirected = handler.redirect_request(
+            request, None, 302, "Found", {},
+            f"{API}/repos/example/project/actions",
+        )
+        self.assertEqual(redirected.full_url,
+                         f"{API}/repos/example/project/actions")
+        self.assertEqual(redirected.get_header("Authorization"),
+                         "Bearer fixture-value")
+        for destination in (
+            "https://example.test/collect",
+            "http://api.github.com/collect",
+            "https://api.github.com:8443/collect",
+        ):
+            with self.subTest(destination=destination):
+                with self.assertRaises(unsafe_redirect):
+                    handler.redirect_request(
+                        request, None, 302, "Found", {}, destination
+                    )
 
     def test_busy_day_is_split_below_workflow_run_cap(self):
         class BusyClient:
@@ -197,9 +250,218 @@ class GitHubClientTests(unittest.TestCase):
                          "event": "push", "created_at": "2026-01-01T00:00:00Z"}]
         data["jobs"] = [{"repository_full_name": "example/project", "run_id": 1,
                          "id": 1, "name": "test", "runner_name": "hosted",
+                         "runner_group_name": "GitHub Actions",
                          "started_at": "2026-01-01T00:00:00Z",
                          "completed_at": "2026-01-01T00:01:00Z"}]
-        self.assertEqual(analyze_data(data)["billed_minutes"], 1)
+        self.assertEqual(analyze_data(data)["raw_hosted_minutes"], 1)
+
+    @mock.patch("analyze.github._repositories")
+    def test_rerun_attempt_uses_its_own_window_and_day(self, repositories):
+        repositories.return_value = [{
+            "full_name": "example/project", "default_branch": "main",
+            "visibility": "private",
+        }]
+
+        class RerunClient:
+            def __init__(self):
+                self.run_query = ""
+
+            def counted_total(self, path, key):
+                self.run_query = path
+                return 1
+
+            def paginate_counted(self, path, key):
+                if key == "jobs":
+                    attempt = 2 if "/attempts/2/" in path else 1
+                    day = "2026-11-02" if attempt == 2 else "2026-10-31"
+                    jobs = [{
+                        "id": 1000 + attempt, "name": "test", "conclusion": "success",
+                        "runner_name": "hosted", "runner_group_name": "GitHub Actions",
+                        "started_at": f"{day}T12:00:00Z",
+                        "completed_at": f"{day}T12:01:01Z", "steps": [],
+                    }]
+                    return jobs, 1
+                return ([{
+                    "id": 42, "name": "CI", "event": "push", "conclusion": "success",
+                    "run_attempt": 2, "created_at": "2026-10-31T12:00:00Z",
+                    "updated_at": "2026-11-02T12:01:01Z",
+                }], 1)
+
+        client = RerunClient()
+        data = github.collect(
+            client, "example", 2,
+            now=dt.datetime(2026, 11, 3, tzinfo=dt.timezone.utc),
+        )
+        self.assertIn("created=2026-10-02", client.run_query)
+        self.assertNotIn("created=2020-01-01", client.run_query)
+        self.assertEqual(data["runs"][0]["included_attempts"], [2])
+        self.assertEqual([job["attempt"] for job in data["jobs"]], [2])
+        metrics = analyze_data(data)
+        self.assertEqual(metrics["per_day"], {"2026-11-02": 2})
+        self.assertEqual(metrics["reruns"]["later_attempt_minutes"], 2)
+
+    @mock.patch("analyze.github._repositories")
+    def test_partial_rerun_excludes_carried_jobs_from_attempt_window(self, repositories):
+        repositories.return_value = [{
+            "full_name": "example/project", "default_branch": "main",
+            "visibility": "private",
+        }]
+
+        def job(job_id, name, start, end, conclusion="success"):
+            return {
+                "id": job_id, "name": name, "conclusion": conclusion,
+                "runner_name": "hosted", "runner_group_name": "GitHub Actions",
+                "labels": ["ubuntu-latest"], "started_at": start,
+                "completed_at": end, "steps": [],
+            }
+
+        class PartialRerunClient:
+            def counted_total(self, path, key):
+                return 1
+
+            def paginate_counted(self, path, key):
+                if key != "jobs":
+                    return ([{
+                        "id": 42, "name": "CI", "event": "push",
+                        "conclusion": "success", "run_attempt": 2,
+                        "created_at": "2026-10-31T12:00:00Z",
+                        "run_started_at": "2026-11-02T09:00:00Z",
+                        "updated_at": "2026-11-02T10:01:00Z",
+                        "head_branch": "main",
+                    }], 1)
+                lint = job(
+                    11, "lint", "2026-10-31T12:00:00Z",
+                    "2026-10-31T12:02:00Z",
+                )
+                if "/attempts/1/" in path:
+                    return ([
+                        lint,
+                        job(
+                            12, "test", "2026-10-31T12:00:00Z",
+                            "2026-10-31T12:30:00Z", "failure",
+                        ),
+                    ], 2)
+                return ([
+                    lint,
+                    job(
+                        22, "test", "2026-11-02T09:00:00Z",
+                        "2026-11-02T10:01:00Z",
+                    ),
+                ], 2)
+
+        data = github.collect(
+            PartialRerunClient(), "example", 2,
+            now=dt.datetime(2026, 11, 3, tzinfo=dt.timezone.utc),
+        )
+        self.assertEqual(data["runs"][0]["included_attempts"], [2])
+        self.assertEqual(
+            {job["id"]: job["attempt_started_at"] for job in data["jobs"]},
+            {11: "2026-10-31T12:00:00Z", 22: "2026-11-02T09:00:00Z"},
+        )
+        self.assertTrue(data["jobs"][0]["carried_from_earlier_attempt"])
+        self.assertFalse(data["jobs"][1]["carried_from_earlier_attempt"])
+        metrics = analyze_data(data)
+        self.assertEqual(metrics["raw_hosted_minutes"], 61)
+        self.assertEqual(metrics["per_day"], {"2026-11-02": 61})
+
+    @mock.patch("analyze.github._repositories")
+    def test_untimed_rerun_flags_only_untimed_job_incomplete(self, repositories):
+        repositories.return_value = [{
+            "full_name": "example/project", "default_branch": "main",
+            "visibility": "private",
+        }]
+
+        def job(job_id, name, start, end, conclusion="success", runner="hosted"):
+            return {
+                "id": job_id, "name": name, "conclusion": conclusion,
+                "runner_name": runner,
+                "runner_group_name": "GitHub Actions" if runner else None,
+                "labels": ["ubuntu-latest"] if runner else [],
+                "started_at": start, "completed_at": end, "steps": [],
+            }
+
+        lint = job(
+            11, "lint", "2026-10-31T12:00:00Z", "2026-10-31T12:02:00Z"
+        )
+
+        class UntimedRerunClient:
+            def counted_total(self, path, key):
+                return 1
+
+            def paginate_counted(self, path, key):
+                if key != "jobs":
+                    return ([{
+                        "id": 42, "name": "CI", "event": "push",
+                        "conclusion": None, "run_attempt": 2,
+                        "created_at": "2026-10-31T12:00:00Z",
+                        "run_started_at": "2026-11-02T09:00:00Z",
+                        "updated_at": "2026-11-02T09:00:00Z",
+                        "head_branch": "main",
+                    }], 1)
+                if "/attempts/1/" in path:
+                    return ([
+                        lint,
+                        job(
+                            12, "test", "2026-10-31T12:00:00Z",
+                            "2026-10-31T12:30:00Z", "failure",
+                        ),
+                    ], 2)
+                return ([
+                    lint,
+                    job(22, "test", None, None, conclusion=None, runner=None),
+                ], 2)
+
+        data = github.collect(
+            UntimedRerunClient(), "example", 2,
+            now=dt.datetime(2026, 11, 3, tzinfo=dt.timezone.utc),
+        )
+        self.assertEqual(data["runs"][0]["included_attempts"], [2])
+        self.assertEqual(
+            {job["name"]: job["attempt_timestamps_missing"] for job in data["jobs"]},
+            {"lint": False, "test": True},
+        )
+        metrics = analyze_data(data)
+        self.assertEqual(
+            [(row["job"], row["attempt"]) for row in metrics["incomplete_jobs"]],
+            [("test", 2)],
+        )
+        self.assertEqual(metrics["raw_hosted_minutes"], 0)
+
+    @mock.patch("analyze.github._repositories")
+    def test_timestamp_less_attempt_is_retained_as_incomplete(self, repositories):
+        repositories.return_value = [{
+            "full_name": "example/project", "default_branch": "main",
+            "visibility": "private",
+        }]
+
+        class QueuedClient:
+            def counted_total(self, path, key):
+                return 1
+
+            def paginate_counted(self, path, key):
+                if key == "jobs":
+                    return ([{
+                        "id": 901, "name": "queued", "conclusion": None,
+                        "runner_name": None, "runner_group_name": None,
+                        "labels": [], "started_at": None, "completed_at": None,
+                        "steps": [],
+                    }], 1)
+                return ([{
+                    "id": 9, "name": "CI", "event": "push",
+                    "conclusion": None, "run_attempt": 1,
+                    "created_at": "2026-11-02T12:00:00Z",
+                    "updated_at": "2026-11-02T12:01:00Z",
+                    "head_branch": "main",
+                }], 1)
+
+        data = github.collect(
+            QueuedClient(), "example", 2,
+            now=dt.datetime(2026, 11, 3, tzinfo=dt.timezone.utc),
+        )
+        self.assertEqual(data["runs"][0]["included_attempts"], [1])
+        self.assertEqual([job["id"] for job in data["jobs"]], [901])
+        metrics = analyze_data(data)
+        self.assertEqual(metrics["incomplete_jobs"][0]["job"], "queued")
 
 
 if __name__ == "__main__":

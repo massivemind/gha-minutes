@@ -31,14 +31,28 @@ def rounded_minutes(job: dict) -> int:
 
 
 def is_self_hosted(job: dict) -> bool:
-    """GitHub-hosted jobs never carry the self-hosted label."""
+    return runner_provenance(job) == "self-hosted"
+
+
+def runner_provenance(job: dict) -> str:
+    """Classify only explicit runner provenance; ambiguity stays unknown."""
+    if not job.get("runner_name"):
+        return "not-started"
     labels = {str(label).casefold() for label in job.get("labels") or []}
-    return "self-hosted" in labels
+    if "self-hosted" in labels:
+        return "self-hosted"
+    explicit = str(job.get("runner_provenance") or "").strip().casefold()
+    if explicit in {"standard-hosted", "larger-hosted", "self-hosted"}:
+        return explicit
+    group = str(job.get("runner_group_name") or "").strip().casefold()
+    if group == "github actions":
+        return "standard-hosted"
+    return "unknown"
 
 
-def billed_minutes(job: dict) -> int:
-    """Hosted billing approximation: each hosted job rounds up independently."""
-    if is_self_hosted(job):
+def raw_rounded_minutes(job: dict) -> int:
+    """Raw hosted runner-minutes: round each hosted job independently."""
+    if runner_provenance(job) not in {"standard-hosted", "larger-hosted"}:
         return 0
     return rounded_minutes(job)
 
@@ -115,6 +129,8 @@ def _carried_job_keys(
         for index, job in ordered_jobs:
             key = _job_key(job, index)
             attempt = key[2]
+            if job.get("carried_from_earlier_attempt") is True:
+                carried.add(key)
             signature = (
                 str(job.get("name") or ""),
                 str(job.get("started_at") or ""),
@@ -146,27 +162,59 @@ def analyze_data(data: dict) -> dict:
         for repo in data.get("repositories", [])
     }
     carried_jobs = _carried_job_keys(jobs, run_by_key)
+    incomplete_jobs = [
+        {
+            "repo": str(job.get("repository_full_name") or "unknown"),
+            "run_id": int(job.get("run_id") or 0),
+            "attempt": int(job.get("attempt") or job.get("run_attempt") or 1),
+            "job": str(job.get("name") or "unknown"),
+            "started_at": str(job.get("started_at") or "not started"),
+        }
+        for index, job in enumerate(jobs)
+        if (
+            job.get("attempt_timestamps_missing") is True
+            and _job_key(job, index) not in carried_jobs
+        ) or (job.get("completed_at") is None and job.get("conclusion") is None)
+    ]
 
     billable_by_job: dict[tuple[str, int, int, int], int] = {}
     run_cost = collections.Counter()
     free_dynamic = 0
     free_public = 0
     self_hosted = 0
-    larger_runner = 0
+    larger_hosted = 0
+    unknown_runner = 0
+    unknown_runners: list[dict] = []
     runner_labels: set[str] = set()
     for index, job in enumerate(jobs):
         key = _job_key(job, index)
         repo, run_id, _attempt, _job_id = key
-        minutes = billed_minutes(job)
+        provenance = runner_provenance(job)
+        minutes = rounded_minutes(job)
         runner_labels.update(str(label) for label in job.get("labels") or [])
         run = run_by_key.get((repo, run_id), {})
         if key in carried_jobs:
             billable_by_job[key] = 0
+        elif provenance == "not-started":
+            billable_by_job[key] = 0
+        elif provenance == "self-hosted":
+            self_hosted += minutes
+            billable_by_job[key] = 0
+        elif provenance == "unknown":
+            unknown_runner += minutes
+            unknown_runners.append({
+                "repo": repo,
+                "run_id": run_id,
+                "attempt": key[2],
+                "job": str(job.get("name") or "unknown"),
+                "runner_group": str(job.get("runner_group_name") or "not reported"),
+            })
+            billable_by_job[key] = 0
+        elif provenance == "larger-hosted":
+            larger_hosted += minutes
+            billable_by_job[key] = 0
         elif run.get("event") == "dynamic":
             free_dynamic += rounded_minutes(job)
-            billable_by_job[key] = 0
-        elif is_self_hosted(job):
-            self_hosted += rounded_minutes(job)
             billable_by_job[key] = 0
         elif visibility.get(repo) == "public":
             free_public += rounded_minutes(job)
@@ -174,13 +222,9 @@ def analyze_data(data: dict) -> dict:
         else:
             run_cost[(repo, run_id)] += minutes
             billable_by_job[key] = minutes
-            group = str(job.get("runner_group_name") or "").strip().casefold()
-            if group and group != "github actions":
-                larger_runner += minutes
 
     per_repo = collections.defaultdict(lambda: {"runs": set(), "minutes": 0})
     per_trigger = collections.defaultdict(lambda: {"runs": set(), "minutes": 0})
-    per_day = collections.Counter()
     for run in runs:
         repo = _repo(run)
         key = (repo, int(run["id"]))
@@ -190,8 +234,18 @@ def analyze_data(data: dict) -> dict:
         trigger = _trigger(run, defaults)
         per_trigger[trigger]["runs"].add(key)
         per_trigger[trigger]["minutes"] += cost
-        day = str(run.get("created_at") or "unknown")[:10]
-        per_day[day] += cost
+
+    per_day = collections.Counter()
+    for index, job in enumerate(jobs):
+        if _job_key(job, index) in carried_jobs:
+            continue
+        day = str(
+            job.get("attempt_started_at")
+            or job.get("started_at")
+            or job.get("completed_at")
+            or "unknown"
+        )[:10]
+        per_day[day] += billable_by_job.get(_job_key(job, index), 0)
 
     job_groups = collections.defaultdict(list)
     weekly_groups = collections.defaultdict(list)
@@ -206,7 +260,9 @@ def analyze_data(data: dict) -> dict:
         if job.get("runner_name") and seconds > 0:
             job_groups[name].append(seconds / 60)
         if job.get("runner_name") and job.get("conclusion") == "success" and seconds > 0:
-            weekly_groups[(name, _week(run.get("created_at")))].append(seconds / 60)
+            weekly_groups[(name, _week(
+                job.get("attempt_started_at") or job.get("started_at") or run.get("created_at")
+            ))].append(seconds / 60)
         for step in job.get("steps") or []:
             step_seconds = duration_seconds(step)
             if step_seconds > 0:
@@ -306,7 +362,9 @@ def analyze_data(data: dict) -> dict:
             superseded[(category, "runs")] += 1
             superseded[(category, "minutes")] += run_cost[(_repo(run), int(run["id"]))]
 
-    sibling_minutes = 0
+    sibling_gross_minutes = 0
+    sibling_canceller_minutes = 0
+    sibling_net_upper_bound = 0
     sibling_runs = []
     jobs_by_run = collections.defaultdict(list)
     for index, job in enumerate(jobs):
@@ -321,7 +379,7 @@ def analyze_data(data: dict) -> dict:
         if not failures:
             continue
         first = min(parse_time(job["completed_at"]) for _, job in failures)
-        wasted = 0
+        gross = 0
         for index, job in run_jobs:
             if (index, job) in failures and parse_time(job.get("completed_at")) == first:
                 continue
@@ -331,12 +389,22 @@ def analyze_data(data: dict) -> dict:
             end = parse_time(job.get("completed_at"))
             if not job.get("runner_name") or not start or not end or end <= first:
                 continue
-            overlap = (end - max(start, first)).total_seconds()
-            if overlap > 0:
-                wasted += math.ceil(overlap / 60)
-        if wasted:
-            sibling_minutes += wasted
-            sibling_runs.append({"repo": key[0], "run_id": key[1], "attempt": key[2], "minutes": wasted})
+            full_rounded = billable_by_job.get(_job_key(job, index), 0)
+            elapsed_seconds = max(0.0, (first - start).total_seconds())
+            elapsed_rounded = math.ceil(elapsed_seconds / 60) if elapsed_seconds else 0
+            gross += max(0, full_rounded - elapsed_rounded)
+        if gross:
+            minimum_canceller = 1
+            net_upper_bound = max(0, gross - minimum_canceller)
+            sibling_gross_minutes += gross
+            sibling_canceller_minutes += minimum_canceller
+            sibling_net_upper_bound += net_upper_bound
+            sibling_runs.append({
+                "repo": key[0], "run_id": key[1], "attempt": key[2],
+                "gross_minutes": gross,
+                "minimum_canceller_minutes": minimum_canceller,
+                "net_upper_bound": net_upper_bound,
+            })
 
     rerun_runs = [run for run in runs if int(run.get("run_attempt") or 1) > 1]
     rerun_minutes = sum(run_cost[(_repo(run), int(run["id"]))] for run in rerun_runs)
@@ -345,7 +413,10 @@ def analyze_data(data: dict) -> dict:
         if int(job.get("attempt") or job.get("run_attempt") or 1) > 1:
             rerun_attempt_minutes += billable_by_job.get(_job_key(job, index), 0)
 
-    timestamps = [parse_time(run.get("created_at")) for run in runs]
+    timestamps = [
+        parse_time(job.get("attempt_started_at") or job.get("started_at"))
+        for job in jobs
+    ]
     timestamps = [value for value in timestamps if value]
     newest = max(timestamps) if timestamps else dt.datetime.now(dt.timezone.utc)
     recent_cutoff = newest - dt.timedelta(days=7)
@@ -356,8 +427,16 @@ def analyze_data(data: dict) -> dict:
         if run.get("event") == "dynamic":
             continue
         counts[repo] += 1
-        created = parse_time(run.get("created_at"))
-        if run.get("conclusion") == "success" and created and created >= recent_cutoff:
+        run_times = [
+            parsed
+            for job in jobs
+            if str(job.get("repository_full_name") or "unknown") == repo
+            and int(job.get("run_id") or 0) == int(run["id"])
+            for parsed in [parse_time(job.get("attempt_started_at") or job.get("started_at"))]
+            if parsed is not None
+        ]
+        activity = max(run_times, default=None)
+        if run.get("conclusion") == "success" and activity and activity >= recent_cutoff:
             recent_success_costs[repo].append(run_cost[(repo, int(run["id"]))])
     projection = []
     for repo in sorted(counts):
@@ -368,9 +447,11 @@ def analyze_data(data: dict) -> dict:
     return {
         "owner": data.get("owner", "unknown"), "days": int(data.get("days") or 0),
         "run_count": len(runs), "job_attempt_count": len(jobs),
-        "billed_minutes": sum(run_cost.values()), "free_dynamic_minutes": free_dynamic,
+        "incomplete_jobs": incomplete_jobs,
+        "raw_hosted_minutes": sum(run_cost.values()), "free_dynamic_minutes": free_dynamic,
         "public_repo_minutes": free_public, "self_hosted_minutes": self_hosted,
-        "larger_runner_minutes": larger_runner,
+        "larger_hosted_minutes": larger_hosted, "unknown_runner_minutes": unknown_runner,
+        "unknown_runners": unknown_runners,
         "runner_labels": sorted(runner_labels, key=str.casefold),
         "skipped_repositories": list(data.get("skipped_repositories") or []),
         "per_repo": [{"repo": repo, "runs": len(value["runs"]), "minutes": value["minutes"]}
@@ -386,7 +467,10 @@ def analyze_data(data: dict) -> dict:
             category: {"runs": superseded[(category, "runs")], "minutes": superseded[(category, "minutes")]}
             for category in ("red_or_cancelled", "green", "other")
         },
-        "sibling_minutes": sibling_minutes, "sibling_runs": sibling_runs,
+        "sibling_gross_minutes": sibling_gross_minutes,
+        "sibling_canceller_minutes": sibling_canceller_minutes,
+        "sibling_net_upper_bound": sibling_net_upper_bound,
+        "sibling_runs": sibling_runs,
         "reruns": {"runs": len(rerun_runs), "all_attempt_minutes": rerun_minutes, "later_attempt_minutes": rerun_attempt_minutes},
         "projection": projection, "projection_total": sum(row["minutes"] for row in projection),
     }
@@ -404,24 +488,55 @@ def render_report(m: dict) -> str:
         "# GitHub Actions minutes report", "",
         f"Window: {m['days']} days. Owner: `{m['owner']}`.", "",
         f"Analyzed {m['run_count']} runs and {m['job_attempt_count']} job attempts. "
-        f"Estimated billed time: **{m['billed_minutes']:,} minutes**.", "",
-        "Each started job is rounded up to a whole minute. Jobs that never received a runner count as zero. "
+        f"Raw rounded hosted runner time: **{m['raw_hosted_minutes']:,} runner-minutes**.", "",
+        "This is the sum of each started hosted job rounded up to a whole minute. It is not "
+        "OS-multiplied usage, allowance consumption, an invoice, or paid overage. Jobs that never "
+        "received a runner count as zero. "
         f"Dependabot updater (`dynamic`) jobs are listed separately as free: {m['free_dynamic_minutes']:,} runner-minutes. "
         f"Free (public repository): {m['public_repo_minutes']:,} runner-minutes. "
         f"Self-hosted work is listed outside the bill: {m['self_hosted_minutes']:,} runner-minutes.", "",
-        f"Hosted work in non-default runner groups: {m['larger_runner_minutes']:,} billed minutes; "
-        "larger-runner pricing is not applied.", "",
+        f"Explicitly identified larger-hosted work: {m['larger_hosted_minutes']:,} raw rounded "
+        "runner-minutes; larger-runner pricing is not applied. "
+        f"Unknown runner provenance: {m['unknown_runner_minutes']:,} raw rounded runner-minutes, "
+        "excluded from all hosted/free totals.", "",
+        "Provenance rule: a `self-hosted` label wins; otherwise an explicit reviewed "
+        "`runner_provenance` value identifies standard/larger/self-hosted work; otherwise only the "
+        "exact `GitHub Actions` group is standard-hosted. Every other started runner is unknown.", "",
+    ]
+    if m["incomplete_jobs"]:
+        lines.extend([
+            f"Report status: **INCOMPLETE**. {len(m['incomplete_jobs'])} active job(s) have no "
+            "completion time and are excluded from every duration and minute total below.", "",
+            "## Incomplete jobs", "",
+            *_table(
+                ["Repository", "Run", "Attempt", "Job", "Started"],
+                ((row["repo"], row["run_id"], row["attempt"], row["job"], row["started_at"])
+                 for row in m["incomplete_jobs"]),
+            ), "",
+        ])
+    else:
+        lines.extend(["Report status: complete; no active jobs were present in the saved data.", ""])
+    if m["unknown_runners"]:
+        lines.extend([
+            "## Unknown runner provenance", "",
+            *_table(
+                ["Repository", "Run", "Attempt", "Job", "Reported group"],
+                ((row["repo"], row["run_id"], row["attempt"], row["job"], row["runner_group"])
+                 for row in m["unknown_runners"]),
+            ), "",
+        ])
+    lines.extend([
         "## Per repository", "",
-        *_table(["Repository", "Runs", "Billed minutes"], ((r["repo"], r["runs"], r["minutes"]) for r in m["per_repo"])), "",
+        *_table(["Repository", "Runs", "Raw hosted min"], ((r["repo"], r["runs"], r["minutes"]) for r in m["per_repo"])), "",
         "## Per workflow and job", "",
-        *_table(["Repository", "Workflow", "Job", "Attempts", "Billed", "Median min", "p90 min"],
+        *_table(["Repository", "Workflow", "Job", "Attempts", "Raw hosted min", "Median min", "p90 min"],
                 ((r["repo"], r["workflow"], r["job"], r["count"], r["billed"], f"{r['median']:.1f}", f"{r['p90']:.1f}") for r in m["workflow_jobs"])), "",
         "## Per trigger", "",
-        *_table(["Trigger", "Runs", "Billed minutes"], ((r["trigger"], r["runs"], r["minutes"]) for r in m["per_trigger"])), "",
+        *_table(["Trigger", "Runs", "Raw hosted min"], ((r["trigger"], r["runs"], r["minutes"]) for r in m["per_trigger"])), "",
         "## Per day", "",
-        *_table(["Day", "Billed minutes"], m["per_day"].items()), "",
+        *_table(["Day", "Raw hosted min"], m["per_day"].items()), "",
         "## Growth of green-job medians by week", "",
-    ]
+    ])
     growth_headers = ["Repository", "Workflow", "Job", *m["weeks"], "Last / first"]
     growth_rows = []
     for row in m["growth"]:
@@ -441,7 +556,12 @@ def render_report(m: dict) -> str:
     for category, label in (("red_or_cancelled", "Red or cancelled superseded PR runs"), ("green", "Green superseded PR runs"), ("other", "Other superseded PR runs")):
         value = m["superseded"][category]
         lines.append(f"- {label}: {value['runs']} runs, {value['minutes']} minutes.")
-    lines.append(f"- Sibling execution after a run's first failed job completed: {m['sibling_minutes']} minutes.")
+    lines.append(
+        "- Sibling-cancellation upper bound after per-job rounding and the minimum rounded "
+        f"canceller cost: {m['sibling_net_upper_bound']} raw runner-minutes "
+        f"({m['sibling_gross_minutes']} gross − {m['sibling_canceller_minutes']} canceller). "
+        "Cancellation latency is not present in the dataset, so this is not guaranteed savings."
+    )
     lines.append(f"- Runs with reruns: {m['reruns']['runs']}; {m['reruns']['all_attempt_minutes']} minutes across all attempts, including {m['reruns']['later_attempt_minutes']} in later attempts.")
     lines.extend(["", "A PR run's `head_sha` and `head_commit.tree_id` do not prove the merge tree that the workflow tested. "
                   "This report counts tree reuse only when the saved run has explicit `tested_tree` evidence.", "",
@@ -449,12 +569,13 @@ def render_report(m: dict) -> str:
                   "This projection keeps the observed run count and replaces each repository's run cost with the median successful run cost from the latest seven days in the dataset.", ""])
     lines.extend(_table(["Repository", "Observed runs", "Current median", "Projected minutes"],
                         ((r["repo"], r["runs"], f"{r['current_median']:.1f}", r["minutes"]) for r in m["projection"])))
-    lines.extend(["", f"Projected total: **{m['projection_total']:,} minutes**.", "",
+    lines.extend(["", f"Projected total: **{m['projection_total']:,} raw rounded hosted runner-minutes**.", "",
                   "## Interpretation notes", "",
-                  "- The estimate models standard per-job minute rounding. It is not an invoice.",
-                  "- Public-repository hosted minutes are shown as free and excluded from billed totals.",
-                  "- A job is treated as self-hosted only when it has a `self-hosted` label. A non-default runner group without that label is treated as billed hosted work.",
-                  "- OS minute multipliers (Windows ×2 and macOS ×10) and larger-runner pricing are not applied.",
+                  "- Raw rounded hosted runner-minutes are `sum(ceil(job seconds / 60))`.",
+                  "- OS-multiplied usage, included allowances, pricing, currency, and paid overage are not calculated.",
+                  "- Public-repository hosted minutes are shown separately and excluded from the raw private-hosted total.",
+                  "- Unknown runner provenance is never silently treated as hosted, self-hosted, or free.",
+                  "- GitHub's Windows ×2 and macOS ×10 included-minute multipliers and larger-runner pricing are not applied.",
                   "- Runner labels seen: " + (", ".join(f"`{label}`" for label in m["runner_labels"]) or "none") + ".",
                   "- Partial reruns retain earlier successful jobs. Treat attempt history as one run, not independent proof.",
                   "- Rank changes by measured minutes, then consider the coverage and security tradeoff.", ""])
