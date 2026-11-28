@@ -11,6 +11,78 @@ SCRUB = ROOT / "scripts" / "scrub-check.sh"
 
 
 class ScrubCheckTests(unittest.TestCase):
+    def test_scrubber_rejects_nul_bearing_tracked_content(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = pathlib.Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(
+                ["git", "config", "core.hooksPath", "/dev/null"],
+                cwd=repo, check=True,
+            )
+            subprocess.run(
+                ["git", "config", "user.name", "Fixture"], cwd=repo, check=True
+            )
+            subprocess.run(
+                ["git", "config", "user.email", "fixture@example.invalid"],
+                cwd=repo, check=True,
+            )
+            (repo / "logo.bin").write_bytes(
+                b"PNGHDR\x00\x01\nContact ACME-Holding today\n"
+            )
+            subprocess.run(["git", "add", "logo.bin"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, check=True)
+            denylist = repo / "denylist"
+            denylist.write_text("acme-holding\n", encoding="utf-8")
+
+            result = subprocess.run(
+                ["bash", str(SCRUB), str(denylist)], cwd=repo,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                timeout=30, check=False,
+            )
+            combined = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("tracked logo.bin:2 (rule 1)", combined)
+            self.assertNotIn("ACME-Holding", combined)
+
+    def test_scrubber_rejects_nul_bearing_history_only_blob(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = pathlib.Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(
+                ["git", "config", "core.hooksPath", "/dev/null"],
+                cwd=repo, check=True,
+            )
+            subprocess.run(
+                ["git", "config", "user.name", "Fixture"], cwd=repo, check=True
+            )
+            subprocess.run(
+                ["git", "config", "user.email", "fixture@example.invalid"],
+                cwd=repo, check=True,
+            )
+            (repo / "logo.bin").write_bytes(
+                b"PNGHDR\x00\x01\nContact ACME-Holding today\n"
+            )
+            (repo / "keep.txt").write_text("clean\n", encoding="utf-8")
+            subprocess.run(["git", "add", "logo.bin", "keep.txt"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "fixture base"], cwd=repo, check=True)
+            subprocess.run(["git", "rm", "-q", "logo.bin"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "remove binary"], cwd=repo, check=True)
+            denylist = repo / "denylist"
+            denylist.write_text("acme-holding\n", encoding="utf-8")
+
+            result = subprocess.run(
+                ["bash", str(SCRUB), str(denylist)], cwd=repo,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                timeout=30, check=False,
+            )
+            combined = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 1)
+            self.assertRegex(
+                combined,
+                r"history blob [0-9a-f]+:logo\.bin:2 \(rule 1\)",
+            )
+            self.assertNotIn("ACME-Holding", combined)
+
     def test_scrubber_scans_historical_tree_entry_names_without_echoing_them(self):
         historical_name = "fixture-denied-tree-name.txt"
         with tempfile.TemporaryDirectory() as directory:

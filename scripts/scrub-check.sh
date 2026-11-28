@@ -27,7 +27,7 @@ record_file_lines() {
   while IFS= read -r line; do
     printf '%s:%s (rule %s)\n' "$label" "$line" "$rule" >> "$hits_file"
   done < <(
-    LC_ALL=C grep -nEi -- "$pattern" "$path" 2>/dev/null | cut -d: -f1
+    LC_ALL=C grep -nEai -- "$pattern" "$path" 2>/dev/null | cut -d: -f1
   )
 }
 
@@ -36,7 +36,7 @@ record_text_lines() {
   while IFS= read -r line; do
     printf '%s:%s (rule %s)\n' "$label" "$line" "$rule" >> "$hits_file"
   done < <(
-    LC_ALL=C grep -nEi -- "$pattern" <<< "$text" 2>/dev/null | cut -d: -f1
+    LC_ALL=C grep -nEai -- "$pattern" <<< "$text" 2>/dev/null | cut -d: -f1
   )
 }
 
@@ -46,7 +46,7 @@ record_object_lines() {
     printf '%s:%s (rule %s)\n' "$label" "$line" "$rule" >> "$hits_file"
   done < <(
     git cat-file "$type" "$object" |
-      LC_ALL=C grep -nEi -- "$pattern" 2>/dev/null |
+      LC_ALL=C grep -nEai -- "$pattern" 2>/dev/null |
       cut -d: -f1
   )
 }
@@ -57,7 +57,7 @@ record_tree_lines() {
     printf '%s:%s (rule %s)\n' "$label" "$line" "$rule" >> "$hits_file"
   done < <(
     git ls-tree -rz --name-only "$commit" |
-      LC_ALL=C grep -nEiz -- "$pattern" 2>/dev/null |
+      LC_ALL=C grep -nEaiz -- "$pattern" 2>/dev/null |
       cut -z -d: -f1 |
       tr '\0' '\n'
   )
